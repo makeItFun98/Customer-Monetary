@@ -1,0 +1,51 @@
+# === DATA & PRIVASI (WAJIB DIABAIKAN / UU PDP) ===
+*.parquet
+*.csv
+*.tsv
+*.xlsx
+*.xls
+*.ods
+*.jsonl
+*.ndjson
+*.db
+*.sqlite
+*.sqlite3
+*.pkl
+*.pickle
+*.feather
+*.arrow
+*.last_dates_log.json
+dashboard_*.html
+*_snapshot*.html
+
+# === SECRETS & CREDENTIALS ===
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*secret*
+*token*
+*credential*
+credentials.json
+
+# === PYTHON / BUILD / CACHE ===
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+node_modules/
+dist/
+build/
+
+# === OS / EDITOR ===
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+.vscode/
+.idea/

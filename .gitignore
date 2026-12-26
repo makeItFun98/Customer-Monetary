@@ -15,8 +15,6 @@
 *.feather
 *.arrow
 *.last_dates_log.json
-dashboard_*.html
-*_snapshot*.html
 
 # === SECRETS & CREDENTIALS ===
 .env

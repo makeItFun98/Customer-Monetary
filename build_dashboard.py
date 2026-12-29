@@ -89,6 +89,22 @@ def clean_id(series: pd.Series, min_len: int = 3) -> pd.Series:
     return s.mask(bad, pd.NA)
 
 
+def clean_id_konsumen(series: pd.Series) -> pd.Series:
+    """Bersihkan primary key ID_Konsumen: trim + uppercase, tolak null/placeholder."""
+    s = series.astype("string").str.strip().str.upper()
+    bad = s.isna() | s.isin(INVALID_PLACEHOLDERS)
+    return s.mask(bad, pd.NA)
+
+
+def get_col_ci(df: pd.DataFrame, candidates: list[str]) -> str | None:
+    cols_l = {str(c).strip().lower(): c for c in df.columns}
+    for cand in candidates:
+        hit = cols_l.get(cand.lower())
+        if hit is not None:
+            return hit
+    return None
+
+
 def clean_digits(series: pd.Series, min_len: int = 8) -> pd.Series:
     s = series.astype("string").str.strip().str.replace(r"\D", "", regex=True)
     bad = s.isna() | (s.str.len() < min_len)
@@ -358,6 +374,9 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
     h1["hp_c"] = clean_digits(h1["NoHp"], 9)
     h1["mesin_c"] = clean_id(h1["no_mesin"], 5)
     h1["nama_c"] = clean_str(h1["nm_customer"]).str.upper()
+    h1_idk_col = get_col_ci(h1, ["ID_Konsumen", "id_konsumen", "customer_id"])
+    h1["idk_c"] = clean_id_konsumen(h1[h1_idk_col]) if h1_idk_col else pd.Series(pd.NA, index=h1.index, dtype="string")
+    h1["ckey"] = h1["idk_c"].fillna("UNLINKED:H1:" + h1["IDSPK"].astype(str))
     h1["leasing_raw"] = h1["nm_leasing"].astype("string")
     h1["leasing_c"] = clean_leasing(h1["nm_leasing"])
     h1["tgl"] = pd.to_datetime(h1["tgl_jual_customer"], errors="coerce", utc=True)
@@ -370,6 +389,9 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
     h2["hp_c"] = clean_digits(h2["NoHP"], 9)
     h2["mesin_c"] = clean_id(h2["NoMesin"], 5)
     h2["nama_c"] = clean_str(h2["NamaCustomer"]).str.upper()
+    h2_idk_col = get_col_ci(h2, ["ID_Konsumen", "id_konsumen", "customer_id"])
+    h2["idk_c"] = clean_id_konsumen(h2[h2_idk_col]) if h2_idk_col else pd.Series(pd.NA, index=h2.index, dtype="string")
+    h2["ckey"] = h2["idk_c"].fillna("UNLINKED:H2:" + h2["FKIDPKB"].astype(str))
     h2["tgl"] = pd.to_datetime(h2["WaktuNJB"], errors="coerce", utc=True)
     h2["rev"] = h2["totalBayar"].astype(float)
     h2["part_f"] = h2["amountpart"].astype(float)
@@ -381,6 +403,9 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
     h3["hp_c"] = clean_digits(h3["no_hp"], 9)
     h3["mesin_c"] = clean_id(h3["NoMesin"], 5)
     h3["nama_c"] = clean_str(h3["NamaCustomer"]).str.upper()
+    h3_idk_col = get_col_ci(h3, ["ID_Konsumen", "id_konsumen", "customer_id"])
+    h3["idk_c"] = clean_id_konsumen(h3[h3_idk_col]) if h3_idk_col else pd.Series(pd.NA, index=h3.index, dtype="string")
+    h3["ckey"] = h3["idk_c"].fillna("UNLINKED:H3:" + h3["NoNSC"].astype(str))
     h3["tgl"] = pd.to_datetime(h3["TglNSC"], errors="coerce", utc=True)
     h3["rev"] = h3["amount"].astype(float)
     h3["valid_rev"] = (h3["rev"] > 0) & h3["tgl"].notna()
@@ -508,10 +533,35 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
         }
 
     linkage = {
+        "ID_Konsumen": overlap_stats(h1["idk_c"], h2["idk_c"], h3["idk_c"]),
         "KTP": overlap_stats(h1["ktp_c"], h2["ktp_c"], h3["ktp_c"]),
         "NoHP": overlap_stats(h1["hp_c"], h2["hp_c"], h3["hp_c"]),
         "NoMesin": overlap_stats(h1["mesin_c"], h2["mesin_c"], h3["mesin_c"]),
         "NamaCustomer": overlap_stats(h1["nama_c"], h2["nama_c"], h3["nama_c"]),
+    }
+
+    s1_idk = set(h1["idk_c"].dropna().astype(str))
+    s2_idk = set(h2["idk_c"].dropna().astype(str))
+    s3_idk = set(h3["idk_c"].dropna().astype(str))
+    ov23_short = sum(1 for x in (s2_idk & s3_idk) if len(x) < 10)
+    id_quality = {
+        "H1": {
+            "null_or_placeholder": int(h1["idk_c"].isna().sum()),
+            "short_lt10": int((h1["idk_c"].dropna().str.len() < 10).sum()),
+            "unique_valid": int(len(s1_idk)),
+        },
+        "H2": {
+            "null_or_placeholder": int(h2["idk_c"].isna().sum()),
+            "short_lt10": int((h2["idk_c"].dropna().str.len() < 10).sum()),
+            "unique_valid": int(len(s2_idk)),
+        },
+        "H3": {
+            "null_or_placeholder": int(h3["idk_c"].isna().sum()),
+            "short_lt10": int((h3["idk_c"].dropna().str.len() < 10).sum()),
+            "unique_valid": int(len(s3_idk)),
+        },
+        "h2_h3_short_overlap": int(ov23_short),
+        "has_id_col": bool(h1_idk_col or h2_idk_col or h3_idk_col),
     }
 
     # Bukti false-positive pencocokan nama
@@ -579,14 +629,17 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
 
     naive_name = calc_naive_name_stats()
 
-    # --- Tabel Entitas Pelanggan Gabungan (STRICT KEY: KTP / NoHP / NoMesin) ---
-    # Karena seluruh key kuat unik di dalam & lintas file, 1 baris valid = 1 entitas
+    # --- Tabel Entitas Pelanggan Gabungan (PRIMARY KEY: ID_Konsumen) ---
     h1v = h1[h1["valid_rev"]].copy()
     h2v = h2[h2["valid_rev"]].copy()
     h3v = h3[h3["valid_rev"]].copy()
+    h2_demo = parse_nik(h2v["NoKTP"], ref_year)
+    h3_demo = parse_nik(h3v["NoKtp"], ref_year)
 
-    cust_parts = [
+    tx_all = pd.concat([
         pd.DataFrame({
+            "ckey": h1v["ckey"].astype(str),
+            "idk_valid": h1v["idk_c"].notna(),
             "src": "H1",
             "id_src": h1v["IDSPK"].astype(str),
             "nama": h1v["nm_customer"].fillna("-").astype(str),
@@ -600,44 +653,93 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
             "profit": h1v["rev"] * MARGINS["H1"],
             "dealer": h1v["fk_dealer"].astype(str),
             "meta_seg": h1v["bentuk_penjualan"].astype(str),
-            "has_strong_id": h1v["ktp_c"].notna() | h1v["hp_c"].notna() | h1v["mesin_c"].notna(),
+            "has_strong_id": h1v["idk_c"].notna() | h1v["ktp_c"].notna() | h1v["hp_c"].notna() | h1v["mesin_c"].notna(),
         }),
         pd.DataFrame({
+            "ckey": h2v["ckey"].astype(str),
+            "idk_valid": h2v["idk_c"].notna(),
             "src": "H2",
             "id_src": h2v["FKIDPKB"].astype(str),
             "nama": h2v["NamaCustomer"].fillna("-").astype(str),
             "hp": h2v["hp_c"],
             "ktp": h2v["ktp_c"],
-            "prov": parse_nik(h2v["NoKTP"], ref_year)["prov"],
-            "gender": parse_nik(h2v["NoKTP"], ref_year)["gender"],
-            "age": parse_nik(h2v["NoKTP"], ref_year)["age"],
+            "prov": h2_demo["prov"],
+            "gender": h2_demo["gender"],
+            "age": h2_demo["age"],
             "tgl": h2v["tgl"],
             "rev": h2v["rev"],
             "profit": h2v["rev"] * MARGINS["H2"],
             "dealer": "-",
             "meta_seg": np.where(h2v["rev"] == 0, "Klaim/Gratis", "Berbayar"),
-            "has_strong_id": h2v["ktp_c"].notna() | h2v["hp_c"].notna() | h2v["mesin_c"].notna(),
+            "has_strong_id": h2v["idk_c"].notna() | h2v["ktp_c"].notna() | h2v["hp_c"].notna() | h2v["mesin_c"].notna(),
         }),
         pd.DataFrame({
+            "ckey": h3v["ckey"].astype(str),
+            "idk_valid": h3v["idk_c"].notna(),
             "src": "H3",
             "id_src": h3v["NoNSC"].astype(str),
             "nama": h3v["NamaCustomer"].fillna("-").astype(str),
             "hp": h3v["hp_c"],
             "ktp": h3v["ktp_c"],
-            "prov": parse_nik(h3v["NoKtp"], ref_year)["prov"],
-            "gender": parse_nik(h3v["NoKtp"], ref_year)["gender"],
-            "age": parse_nik(h3v["NoKtp"], ref_year)["age"],
+            "prov": h3_demo["prov"],
+            "gender": h3_demo["gender"],
+            "age": h3_demo["age"],
             "tgl": h3v["tgl"],
             "rev": h3v["rev"],
             "profit": h3v["rev"] * MARGINS["H3"],
             "dealer": "-",
             "meta_seg": np.where(h3v["rev"] >= 1_000_000, "Tiket Besar", "Retail"),
-            "has_strong_id": h3v["ktp_c"].notna() | h3v["hp_c"].notna() | h3v["mesin_c"].notna(),
+            "has_strong_id": h3v["idk_c"].notna() | h3v["ktp_c"].notna() | h3v["hp_c"].notna() | h3v["mesin_c"].notna(),
         }),
-    ]
-    cust = pd.concat(cust_parts, ignore_index=True)
+    ], ignore_index=True)
+
+    tx_all["h1_rev"] = np.where(tx_all["src"] == "H1", tx_all["rev"], 0.0)
+    tx_all["h2_rev"] = np.where(tx_all["src"] == "H2", tx_all["rev"], 0.0)
+    tx_all["h3_rev"] = np.where(tx_all["src"] == "H3", tx_all["rev"], 0.0)
+    tx_all["h1_tx"] = (tx_all["src"] == "H1").astype(int)
+    tx_all["h2_tx"] = (tx_all["src"] == "H2").astype(int)
+    tx_all["h3_tx"] = (tx_all["src"] == "H3").astype(int)
+    tx_all_sorted = tx_all.sort_values("tgl", ascending=True, kind="mergesort")
+
+    cust = tx_all_sorted.groupby("ckey", as_index=False, sort=False).agg(
+        idk_valid=("idk_valid", "any"),
+        nama=("nama", "last"),
+        hp=("hp", "last"),
+        prov=("prov", "last"),
+        gender=("gender", "last"),
+        age=("age", "last"),
+        tgl=("tgl", "max"),
+        dealer=("dealer", "last"),
+        meta_seg=("meta_seg", "last"),
+        has_strong_id=("has_strong_id", "any"),
+        h1_tx=("h1_tx", "sum"),
+        h2_tx=("h2_tx", "sum"),
+        h3_tx=("h3_tx", "sum"),
+        h1_rev=("h1_rev", "sum"),
+        h2_rev=("h2_rev", "sum"),
+        h3_rev=("h3_rev", "sum"),
+        rev=("rev", "sum"),
+        profit=("profit", "sum"),
+    )
+    cust["total_tx"] = cust["h1_tx"] + cust["h2_tx"] + cust["h3_tx"]
+    cust["n_svc"] = (cust["h1_tx"] > 0).astype(int) + (cust["h2_tx"] > 0).astype(int) + (cust["h3_tx"] > 0).astype(int)
+    cust["is_all3"] = cust["idk_valid"] & (cust["n_svc"] == 3)
+
+    def _src_lbl_vec(h1t: pd.Series, h2t: pd.Series, h3t: pd.Series) -> np.ndarray:
+        a = np.where(h1t > 0, "H1", "")
+        b = np.where(h2t > 0, "H2", "")
+        c = np.where(h3t > 0, "H3", "")
+        out = []
+        for x, y, z in zip(a, b, c):
+            out.append("+".join([t for t in (x, y, z) if t]))
+        return np.array(out, dtype=object)
+
+    cust["src"] = _src_lbl_vec(cust["h1_tx"], cust["h2_tx"], cust["h3_tx"])
     cust = cust.sort_values("profit", ascending=False).reset_index(drop=True)
-    cust["cid"] = [f"C{i+1:05d}" for i in range(len(cust))]
+    cust["cid"] = cust["ckey"].astype(str)
+    repeat_rate_actual = float((cust["total_tx"] > 1).mean()) if len(cust) else 0.0
+    multi_rate_actual = float((cust["n_svc"] >= 2).mean()) if len(cust) else 0.0
+    all3_count_actual = int(cust["is_all3"].sum())
     cust["rank_pct"] = (np.arange(len(cust)) + 1) / len(cust)
 
     # Tier CLV Baseline (berdasarkan peringkat profit historis)
@@ -647,24 +749,36 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
         default="Bronze",
     )
 
-    # Status Recency Relatif (berbasis tanggal akhir H1 = 2024-12-31)
+    # Status Recency Relatif (berbasis tanggal transaksi terakhir global)
     cust["recency_days"] = (as_of - cust["tgl"]).dt.days
     cust["rfm_seg"] = np.where(
-        cust["src"] == "H1",
-        np.select(
-            [cust["recency_days"] <= 180, cust["recency_days"] <= 365, cust["recency_days"] <= 730],
-            ["Pelanggan Baru (≤6 bln)", "Aktif Awal (6–12 bln)", "Perlu Reaktivasi (1–2 thn)"],
-            default="Tidur / Lama (>2 thn)",
+        cust["is_all3"],
+        "Loyal Multi-Lini (H1+H2+H3)",
+        np.where(
+            cust["h1_tx"] > 0,
+            np.select(
+                [cust["recency_days"] <= 180, cust["recency_days"] <= 365, cust["recency_days"] <= 730],
+                ["Pelanggan Baru (≤6 bln)", "Aktif Awal (6–12 bln)", "Perlu Reaktivasi (1–2 thn)"],
+                default="Tidur / Lama (>2 thn)",
+            ),
+            "Arsip Jendela Pendek (" + cust["src"] + ")",
         ),
-        "Arsip Jendela Pendek (" + cust["src"] + ")",
     )
 
     # --- KPI Utama ---
     n_cust = int(len(cust))
     total_rev = float(cust["rev"].sum())
     total_profit = float(cust["profit"].sum())
-    rev_by_src = cust.groupby("src")["rev"].sum().to_dict()
-    profit_by_src = cust.groupby("src")["profit"].sum().to_dict()
+    rev_by_src = {
+        "H1": float(cust["h1_rev"].sum()),
+        "H2": float(cust["h2_rev"].sum()),
+        "H3": float(cust["h3_rev"].sum()),
+    }
+    profit_by_src = {
+        "H1": rev_by_src["H1"] * MARGINS["H1"],
+        "H2": rev_by_src["H2"] * MARGINS["H2"],
+        "H3": rev_by_src["H3"] * MARGINS["H3"],
+    }
 
     sorted_p = np.sort(cust["profit"].values)[::-1]
     cum_p = np.cumsum(sorted_p) / (total_profit if total_profit > 0 else 1.0)
@@ -696,9 +810,9 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
             "clv_share": float(sub["profit"].sum() / total_profit),
             "avg_clv": float(sub["profit"].mean()),
             "avg_rev": float(sub["rev"].mean()),
-            "h1_share": float((sub["src"] == "H1").mean()),
-            "h2_share": float((sub["src"] == "H2").mean()),
-            "h3_share": float((sub["src"] == "H3").mean()),
+            "h1_share": float((sub["h1_tx"] > 0).mean()) if len(sub) else 0.0,
+            "h2_share": float((sub["h2_tx"] > 0).mean()) if len(sub) else 0.0,
+            "h3_share": float((sub["h3_tx"] > 0).mean()) if len(sub) else 0.0,
         })
 
     # Distribusi CLV Baseline (profit)
@@ -712,19 +826,21 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
             "b": lbl,
             "n": int(len(sub)),
             "s": float(sub["profit"].sum()),
-            "src_h1": int((sub["src"] == "H1").sum()),
-            "src_h2": int((sub["src"] == "H2").sum()),
-            "src_h3": int((sub["src"] == "H3").sum()),
+            "src_h1": int((sub["h1_tx"] > 0).sum()),
+            "src_h2": int(((sub["h1_tx"] == 0) & (sub["h2_tx"] > 0)).sum()),
+            "src_h3": int(((sub["h1_tx"] == 0) & (sub["h2_tx"] == 0) & (sub["h3_tx"] > 0)).sum()),
         })
 
     # Ringkasan per Segmen Recency/Arsip
     seg_meta = {
+        "Loyal Multi-Lini (H1+H2+H3)": "Pertahankan sebagai VIP: layanan prioritas servis, paket bundling part & program trade-in.",
         "Pelanggan Baru (≤6 bln)": "Prioritas onboarding servis KPB 1–4 & aktivasi CRM/WhatsApp resmi.",
         "Aktif Awal (6–12 bln)": "Jadwalkan reminder servis berkala & bundling oli/part sebelum lepas ke bengkel umum.",
         "Perlu Reaktivasi (1–2 thn)": "Promo cek-up gratis + diskon jasa/part untuk menarik kembali motor ke AHASS/bengkel resmi.",
         "Tidur / Lama (>2 thn)": "Kandidat kampanye ganti oli, paket perawatan besar, dan penawaran trade-in unit baru.",
         "Arsip Jendela Pendek (H2)": "Data Q1 2019 — sinkronisasi riwayat servis terbaru di DMS sebelum dihubungi.",
         "Arsip Jendela Pendek (H3)": "Data Mar–Apr 2020 — pisahkan pembeli tiket besar (>Rp 1 jt) untuk program akun B2B/bengkel.",
+        "Arsip Jendela Pendek (H2+H3)": "Konsumen aktif servis & part tanpa riwayat unit H1 — target penawaran trade-in / unit baru.",
     }
     rfm_segs = []
     for sk, action in seg_meta.items():
@@ -1021,13 +1137,128 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
             "est_svc_potential_profit": float(len(g) * expected_svc_per_unit * h2_paid_avg * MARGINS["H2"]),
         })
 
-    # --- Tabel Pelanggan Lengkap (Seluruh Baris Valid untuk Eksplorasi & Ekspor CSV) ---
+    # --- Pivot Perbandingan Dealer per Tahun (TAHUN SEBAGAI KOLOM) ---
+    h1_years = sorted(int(y) for y in h1v["tgl"].dt.year.unique())
+    pivot_rows = []
+    tot_units_yr = {str(y): 0 for y in h1_years}
+    tot_rev_yr = {str(y): 0.0 for y in h1_years}
+    y_last = h1_years[-1] if h1_years else None
+    y_prev = h1_years[-2] if len(h1_years) >= 2 else None
+    for dl in dealers:
+        sub_d = h1v[h1v["fk_dealer"] == dl]
+        u_map, r_map = {}, {}
+        for y in h1_years:
+            sy = sub_d[sub_d["tgl"].dt.year == y]
+            u_cnt = int(len(sy))
+            r_sum = float(sy["rev"].sum())
+            u_map[str(y)] = u_cnt
+            r_map[str(y)] = r_sum
+            tot_units_yr[str(y)] += u_cnt
+            tot_rev_yr[str(y)] += r_sum
+        ul = u_map.get(str(y_last), 0) if y_last is not None else 0
+        up = u_map.get(str(y_prev), 0) if y_prev is not None else 0
+        rl = r_map.get(str(y_last), 0.0) if y_last is not None else 0.0
+        rpv = r_map.get(str(y_prev), 0.0) if y_prev is not None else 0.0
+        pivot_rows.append({
+            "d": dl,
+            "units": u_map,
+            "rev": r_map,
+            "total_units": int(len(sub_d)),
+            "total_rev": float(sub_d["rev"].sum()),
+            "credit_share": float((sub_d["bentuk_penjualan"] == "Credit").mean()) if len(sub_d) else 0.0,
+            "yoy_units": float((ul - up) / up) if up else None,
+            "yoy_rev": float((rl - rpv) / rpv) if rpv else None,
+        })
+    t_ul = tot_units_yr.get(str(y_last), 0) if y_last is not None else 0
+    t_up = tot_units_yr.get(str(y_prev), 0) if y_prev is not None else 0
+    t_rl = tot_rev_yr.get(str(y_last), 0.0) if y_last is not None else 0.0
+    t_rpv = tot_rev_yr.get(str(y_prev), 0.0) if y_prev is not None else 0.0
+    dealer_pivot = {
+        "years": h1_years,
+        "yoy_label": f"YoY {y_last} vs {y_prev}" if (y_last is not None and y_prev is not None) else "YoY",
+        "rows": pivot_rows,
+        "total": {
+            "units": tot_units_yr,
+            "rev": tot_rev_yr,
+            "total_units": int(len(h1v)),
+            "total_rev": float(h1v["rev"].sum()),
+            "yoy_units": float((t_ul - t_up) / t_up) if t_up else None,
+            "yoy_rev": float((t_rl - t_rpv) / t_rpv) if t_rpv else None,
+        },
+    }
+
+    # --- Pengeluaran per ID_Konsumen per Lini (H1, H2, H3) ---
+    h1v_idk = h1v[h1v["idk_c"].notna()].sort_values("tgl", ascending=True, kind="mergesort")
+    h1_g = h1v_idk.groupby("idk_c", as_index=False, sort=False).agg(
+        nama=("nm_customer", "last"),
+        hp=("hp_c", "last"),
+        dealer=("fk_dealer", "last"),
+        n_tx=("rev", "count"),
+        tgl=("tgl", "max"),
+        rev=("rev", "sum"),
+    ).sort_values("rev", ascending=False)
+    h1_by_id = [
+        [str(r.idk_c), mask_name(r.nama), mask_phone(r.hp), str(r.dealer), int(r.n_tx), r.tgl.strftime("%Y-%m-%d"), float(r.rev), float(r.rev * MARGINS["H1"])]
+        for r in h1_g.itertuples(index=False)
+    ]
+
+    h2v_idk = h2v[h2v["idk_c"].notna()].sort_values("tgl", ascending=True, kind="mergesort")
+    h2v_idk["paid_flag"] = (h2v_idk["rev"] > 0).astype(int)
+    h2_g = h2v_idk.groupby("idk_c", as_index=False, sort=False).agg(
+        nama=("NamaCustomer", "last"),
+        hp=("hp_c", "last"),
+        n_tx=("rev", "count"),
+        n_paid=("paid_flag", "sum"),
+        tgl=("tgl", "max"),
+        rev=("rev", "sum"),
+    ).sort_values("rev", ascending=False)
+    h2_by_id = [
+        [str(r.idk_c), mask_name(r.nama), mask_phone(r.hp), int(r.n_tx), int(r.n_paid), int(r.n_tx - r.n_paid), r.tgl.strftime("%Y-%m-%d"), float(r.rev), float(r.rev * MARGINS["H2"])]
+        for r in h2_g.itertuples(index=False)
+    ]
+
+    h3v_idk = h3v[h3v["idk_c"].notna()].sort_values("tgl", ascending=True, kind="mergesort")
+    h3_g = h3v_idk.groupby("idk_c", as_index=False, sort=False).agg(
+        nama=("NamaCustomer", "last"),
+        hp=("hp_c", "last"),
+        n_tx=("rev", "count"),
+        tgl=("tgl", "max"),
+        rev=("rev", "sum"),
+    ).sort_values("rev", ascending=False)
+    h3_by_id = [
+        [str(r.idk_c), mask_name(r.nama), mask_phone(r.hp), int(r.n_tx), r.tgl.strftime("%Y-%m-%d"), float(r.rev), float(r.rev * MARGINS["H3"])]
+        for r in h3_g.itertuples(index=False)
+    ]
+
+    # --- Tabel Relasi Ketat H1 ∩ H2 ∩ H3 (HANYA ID_Konsumen di Ketiga Lini) ---
+    all3_df = cust[cust["is_all3"]].sort_values("rev", ascending=False)
+    all3_by_id = [
+        [
+            str(r.cid),
+            mask_name(r.nama),
+            mask_phone(r.hp),
+            str(r.dealer),
+            int(r.h1_tx),
+            float(r.h1_rev),
+            int(r.h2_tx),
+            float(r.h2_rev),
+            int(r.h3_tx),
+            float(r.h3_rev),
+            int(r.total_tx),
+            float(r.rev),
+            float(r.profit),
+            r.tgl.strftime("%Y-%m-%d"),
+            str(r.tier),
+        ]
+        for r in all3_df.itertuples(index=False)
+    ]
+
+    # --- Tabel Pelanggan Lengkap (Grouped by ID_Konsumen) ---
     top_df = cust if TOP_CUSTOMER_TABLE_ROWS is None else cust.head(TOP_CUSTOMER_TABLE_ROWS)
     table_rows = [
         [
             r.cid,
             r.src,
-            r.id_src,
             mask_name(r.nama),
             mask_phone(r.hp),
             str(r.prov),
@@ -1035,12 +1266,15 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
             None if pd.isna(r.age) else int(r.age),
             r.tgl.strftime("%Y-%m-%d"),
             r.dealer,
-            r.meta_seg,
+            int(r.total_tx),
             r.rfm_seg,
             r.tier,
+            float(r.h1_rev),
+            float(r.h2_rev),
+            float(r.h3_rev),
             float(r.rev),
             float(r.profit),
-            "Ya" if r.has_strong_id else "Tidak",
+            "Ya" if r.is_all3 else "Tidak",
         ]
         for r in top_df.itertuples(index=False)
     ]
@@ -1057,10 +1291,20 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
 
     # --- Data Anomali Teknis untuk Tab Metodologi ---
     anomalies = [
-        {"src": "H1–H3", "lv": "bad", "title": "0% relasi pelanggan pada identifier kuat", "detail": "Irisan KTP, NoHP, dan NoMesin antar file = 0, dan 100% unik di dalam masing-masing file. Tidak ada repeat customer riil."},
+        {
+            "src": "H1–H3",
+            "lv": "good" if all3_count_actual > 0 else "bad",
+            "title": f"Irisan ID_Konsumen lintas H1∩H2∩H3: {fmt_id_int(all3_count_actual)} konsumen",
+            "detail": (
+                f"H1∩H2 = {fmt_id_int(linkage['ID_Konsumen']['h1_h2'])}, H1∩H3 = {fmt_id_int(linkage['ID_Konsumen']['h1_h3'])}, "
+                f"H2∩H3 = {fmt_id_int(linkage['ID_Konsumen']['h2_h3'])} ({fmt_id_int(id_quality['h2_h3_short_overlap'])} di antaranya fragment ID pendek <10 karakter). "
+                f"Placeholder/null ID_Konsumen — H1: {fmt_id_int(id_quality['H1']['null_or_placeholder'])}, H2: {fmt_id_int(id_quality['H2']['null_or_placeholder'])}, H3: {fmt_id_int(id_quality['H3']['null_or_placeholder'])}. "
+                f"ID pendek (<10 karakter) — H1: {fmt_id_int(id_quality['H1']['short_lt10'])}, H2: {fmt_id_int(id_quality['H2']['short_lt10'])}, H3: {fmt_id_int(id_quality['H3']['short_lt10'])}."
+            ),
+        },
         {"src": "H1–H3", "lv": "bad", "title": "Jebakan false-positive pada NamaCustomer", "detail": f"{fmt_id_int(len(common_names))} nama muncul di ketiga file karena pool sintetik hanya {fmt_id_int(len(all_names_tokens))} kata ({fmt_id_int(len(first_tokens))} depan, {fmt_id_int(len(last_tokens))} belakang). Menggabung via nama akan memalsukan {fmt_id_dec(naive_name['multi_rate']*100, 1)}% pelanggan multi-layanan."},
         {"src": "H1–H3", "lv": "warn", "title": "Jendela waktu tidak sejajar", "detail": f"H1 ({coverage['H1']['start']}–{coverage['H1']['end']}), H2 ({coverage['H2']['start']}–{coverage['H2']['end']}), H3 ({coverage['H3']['start']}–{coverage['H3']['end']}). Data H2 bahkan mendahului H1."},
-        {"src": "H1", "lv": "bad", "title": "3 transaksi bernilai negatif (retur/anomali)", "detail": "Tercatat -Rp141,3 jt, -Rp103,3 jt, dan -Rp48,3 jt pada Total. Dikeluarkan dari analisis omzet valid dan CLV."},
+        {"src": "H1", "lv": "good" if h1_neg == 0 else "bad", "title": f"{fmt_id_int(h1_neg)} transaksi H1 bernilai ≤ 0", "detail": "Transaksi Total ≤ 0 (retur/anomali) dikeluarkan otomatis dari analisis omzet valid dan CLV."},
         {"src": "H1", "lv": "warn", "title": "Inkonsistensi Cash/Credit vs nm_leasing", "detail": f"{fmt_id_int(h1_cash_with_leasing)} transaksi Cash memiliki nama leasing; {fmt_id_int(h1_credit_no_leasing)} transaksi Credit justru kosong leasing-nya."},
         {"src": "H1", "lv": "warn", "title": "Typo & variasi spasi pada FIF", "detail": f"PT. FEDERAL INTERNATIONAL FINANCE terpecah menjadi {fmt_id_int(h1_fif_variants)} variasi string (huruf 'l' kecil pada 'lNTERNATIONAL' & spasi ganda). Sudah dinormalisasi di dashboard ini."},
         {"src": "H1", "lv": "info", "title": "amount ≠ Total meski bundling selalu 0", "detail": f"{fmt_id_int(h1_amt_diff)} dari 10.000 baris memiliki selisih antara amount dan Total (korelasi r=0,998); {fmt_id_int(h1_kk_short)} IDKartuKeluarga < 16 digit (leading zero hilang)."},
@@ -1091,9 +1335,9 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
 
     insights = [
         {
-            "lv": "bad",
-            "t": "0% keterhubungan identitas lintas H1–H2–H3 (Risiko Buta CLV)",
-            "x": f"Pada key kuat (KTP, NoHP, NoMesin), tidak ada satu pun pelanggan yang terhubung antar unit, servis, dan suku cadang maupun berulang di dalam satu tabel. Tanpa Single Customer ID, manajemen tidak dapat mengukur loyalitas riil. Di sisi lain, pencocokan naif lewat NamaCustomer akan menciptakan ilusi {fmt_id_dec(naive_name['multi_rate']*100, 1)}% pelanggan multi-layanan palsu.",
+            "lv": "good" if all3_count_actual > 0 else "bad",
+            "t": f"Relasi Primary Key ID_Konsumen: {fmt_id_int(all3_count_actual)} konsumen di semua 3 lini (H1∩H2∩H3)",
+            "x": f"Setelah pengelompokan berbasis ID_Konsumen, terdapat {fmt_id_int(linkage['ID_Konsumen']['h1_h2'])} irisan H1∩H2, {fmt_id_int(linkage['ID_Konsumen']['h1_h3'])} irisan H1∩H3, dan {fmt_id_int(linkage['ID_Konsumen']['h2_h3'])} irisan H2∩H3 ({fmt_id_int(id_quality['h2_h3_short_overlap'])} fragment ID <10 karakter). Pencocokan naif lewat NamaCustomer akan menciptakan ilusi {fmt_id_dec(naive_name['multi_rate']*100, 1)}% pelanggan multi-layanan palsu.",
         },
         {
             "lv": "bad",
@@ -1129,10 +1373,11 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
 
     # Schema mapping canon
     schema_map = [
+        {"concept": "Primary Key Konsumen", "h1": "ID_Konsumen", "h2": "ID_Konsumen", "h3": "ID_Konsumen", "canon": "ID_Konsumen (Primary Key)"},
         {"concept": "Primary Key Transaksi", "h1": "IDSPK", "h2": "FKIDPKB", "h3": "NoNSC", "canon": "tx_id"},
-        {"concept": "NIK / KTP", "h1": "no_ktp (0% null)", "h2": "NoKTP (53,6% null)", "h3": "NoKtp (80,3% null)", "canon": "customer_nik"},
-        {"concept": "Nomor HP", "h1": "NoHp (0,1% null)", "h2": "NoHP (7,1% null)", "h3": "no_hp (19,0% null)", "canon": "customer_phone"},
-        {"concept": "Nomor Mesin", "h1": "no_mesin (0% null)", "h2": "NoMesin (0,3% null/invalid)", "h3": "NoMesin (64,2% null/invalid)", "canon": "engine_no"},
+        {"concept": "NIK / KTP", "h1": "no_ktp", "h2": "NoKTP", "h3": "NoKtp", "canon": "customer_nik"},
+        {"concept": "Nomor HP", "h1": "NoHp", "h2": "NoHP", "h3": "no_hp", "canon": "customer_phone"},
+        {"concept": "Nomor Mesin", "h1": "no_mesin", "h2": "NoMesin", "h3": "NoMesin", "canon": "engine_no"},
         {"concept": "Nama Pelanggan", "h1": "nm_customer", "h2": "NamaCustomer", "h3": "NamaCustomer", "canon": "customer_name"},
         {"concept": "Tanggal Transaksi", "h1": "tgl_jual_customer", "h2": "WaktuNJB (00:00 UTC)", "h3": "TglNSC", "canon": "tx_datetime"},
         {"concept": "Nilai Transaksi", "h1": "amount / Total", "h2": "amountjasa(0) + amountpart / totalBayar", "h3": "amount", "canon": "revenue_amount"},
@@ -1179,8 +1424,9 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
             "top5": top_share(0.05),
             "top10": top_share(0.10),
             "top20": top_share(0.20),
-            "repeat_rate": 0.0,
-            "multi_rate": 0.0,
+            "repeat_rate": repeat_rate_actual,
+            "multi_rate": multi_rate_actual,
+            "all3_n": all3_count_actual,
             "yoy24_h1": float(yoy24_all),
             "drop_peak_h1": float(drop_peak),
             "h1_n": int(len(h1v)),
@@ -1193,6 +1439,7 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
         "rfm": rfm_segs,
         "cohort": cohort_h1,
         "linkage": linkage,
+        "id_quality": id_quality,
         "name_audit": {
             "pool_tokens": len(all_names_tokens),
             "first_tokens": len(first_tokens),
@@ -1204,12 +1451,17 @@ def build_payload(sources: dict[str, pd.DataFrame] | None = None) -> dict[str, A
         "schema_map": schema_map,
         "dealers": dealers,
         "dealer_tbl": dealer_tbl,
+        "dealer_pivot": dealer_pivot,
         "h1": h1_summary,
         "h2": h2_data,
         "h3": h3_data,
+        "h1_by_id": h1_by_id,
+        "h2_by_id": h2_by_id,
+        "h3_by_id": h3_by_id,
+        "all3_by_id": all3_by_id,
         "anomalies": anomalies,
         "insights": insights,
-        "table_cols": ["ID", "Sumber", "Ref Transaksi", "Nama", "HP", "Provinsi", "JK", "Umur", "Tanggal", "Dealer", "Segmen", "Status RFM", "Tier CLV", "Omzet", "Profit Baseline", "ID Kuat"],
+        "table_cols": ["ID_Konsumen", "Sumber", "Nama", "HP", "Provinsi", "JK", "Umur", "Tgl Terakhir", "Dealer", "Jml Trx", "Status RFM", "Tier CLV", "Belanja H1", "Belanja H2", "Belanja H3", "Total Belanja", "Total Profit", "Semua 3 Lini"],
         "table": table_rows,
         "dq_extra": {
             "h1_amt_diff": h1_amt_diff,
@@ -1394,6 +1646,7 @@ footer{color:var(--ink2);font-size:12px;text-align:center;padding:24px 16px;bord
  <section class="tab" id="t-h23"></section>
  <section class="tab" id="t-cust"></section>
  <section class="tab" id="t-met"></section>
+ <section class="tab" id="t-guide"></section>
 </main>
 <footer id="foot"></footer>
 <div id="tip"></div>
@@ -1501,6 +1754,80 @@ let _id=0;function ch(fn,h){const id='c'+(++_id);pend.push(()=>fn($('#'+id)));re
 const sc=(a,b,v)=>Math.max(0,Math.min(1,(v-a)/((b-a)||1)));
 function heatTd(v,max,txt){const a=sc(0,max,v)*.8;return `<td style="background:rgba(var(--q),${a.toFixed(3)});color:${a>.48?'#fff':'var(--ink)'}">${txt}</td>`}
 
+/* ---------- reusable ID_Konsumen table helper (10 / 50 / 100 / 1000) ---------- */
+const ID_PAGE_SIZES=[10,50,100,1000];
+const TBL_STATE={};
+function idTableShell(key,placeholder,extraHtml=''){
+  const st=TBL_STATE[key]||(TBL_STATE[key]={q:'',sort:null,dir:-1,page:0,ps:10,_ck:'',_rs:[]});
+  return `<div class="filters" style="margin-bottom:10px">
+   <input type="text" id="${key}_q" placeholder="${esc(placeholder||'Cari ID_Konsumen / nama / HP…')}" style="min-width:230px">
+   ${extraHtml}
+   <select id="${key}_ps" aria-label="Jumlah baris per halaman">${ID_PAGE_SIZES.map(n=>`<option value="${n}" ${st.ps===n?'selected':''}>${n} / hal</option>`).join('')}</select>
+   <button type="button" class="btn" id="${key}_csv">Unduh CSV</button>
+  </div>
+  <div id="${key}_stat" class="note" style="margin-bottom:8px"></div>
+  <div id="${key}_body"></div>
+  <div class="pager"><button type="button" class="btn" id="${key}_first">« Awal</button><button type="button" class="btn" id="${key}_prev">‹ Sebelumnya</button><span id="${key}_pg" class="note"></span><button type="button" class="btn" id="${key}_next">Berikutnya ›</button><button type="button" class="btn" id="${key}_last">Akhir »</button></div>`;
+}
+function mountIdTable(key,cfg){
+  const host=$('#'+key+'_body');if(!host)return;
+  const st=TBL_STATE[key]||(TBL_STATE[key]={q:'',sort:cfg.defaultSort,dir:cfg.defaultDir??-1,page:0,ps:10,_ck:'',_rs:[]});
+  if(st.sort==null)st.sort=cfg.defaultSort;
+  const getRows=()=>{
+    const rows=cfg.getRows()||[];
+    const extraKey=cfg.extraKey?cfg.extraKey():'';
+    const ck=[st.q,st.sort,st.dir,rows.length,D.meta.generated,extraKey].join('\u0001');
+    if(st._ck===ck)return st._rs;
+    const ql=st.q.trim().toLowerCase();
+    const out=[];
+    for(let i=0;i<rows.length;i++){
+      const r=rows[i];
+      if(cfg.filter&&!cfg.filter(r))continue;
+      if(ql){
+        let hit=false;
+        for(const idx of cfg.searchCols){if(String(r[idx]==null?'':r[idx]).toLowerCase().includes(ql)){hit=true;break}}
+        if(!hit)continue;
+      }
+      out.push(r);
+    }
+    const sc=st.sort,dr=st.dir;
+    out.sort((a,b)=>{const x=a[sc],y=b[sc];return (x==null?'':x)<(y==null?'':y)?-dr:(x==null?'':x)>(y==null?'':y)?dr:0});
+    st._ck=ck;st._rs=out;return out;
+  };
+  const draw=()=>{
+    const rs=getRows();
+    const totalAll=(cfg.getRows()||[]).length;
+    const pages=Math.max(1,Math.ceil(rs.length/st.ps));
+    st.page=Math.min(Math.max(0,st.page),pages-1);
+    const pr=rs.slice(st.page*st.ps,(st.page+1)*st.ps);
+    const stEl=$('#'+key+'_stat'),pgEl=$('#'+key+'_pg');
+    if(stEl)stEl.innerHTML=cfg.stat?cfg.stat(rs,totalAll):`<b>${nf(rs.length)}</b> dari ${nf(totalAll)} ID_Konsumen`;
+    if(pgEl)pgEl.textContent=`Halaman ${nf(st.page+1)} dari ${nf(pages)}`;
+    if(!rs.length){
+      host.innerHTML=cfg.emptyHtml||`<div class="note" style="padding:14px;background:var(--wash);border-radius:8px">Tidak ada data yang cocok dengan filter saat ini.</div>`;
+      return;
+    }
+    host.innerHTML=`<div class="scroll"><table><thead><tr>${cfg.cols.map(c=>`<th class="sortable ${c[2]||''}" data-i="${c[0]}" aria-sort="${st.sort===c[0]?(st.dir>0?'ascending':'descending'):'none'}">${esc(c[1])}${st.sort===c[0]?(st.dir>0?' ▲':' ▼'):''}</th>`).join('')}</tr></thead><tbody>${pr.map(r=>`<tr>${cfg.cols.map(c=>`<td class="${c[2]||''}">${c[3]?c[3](r[c[0]],r):esc(r[c[0]]==null?'–':r[c[0]])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    host.querySelectorAll('th').forEach(th=>th.onclick=()=>{const i=+th.dataset.i;if(st.sort===i)st.dir*=-1;else{st.sort=i;st.dir=-1}st._ck='';draw()});
+  };
+  let qt;
+  const qEl=$('#'+key+'_q'),psEl=$('#'+key+'_ps');
+  if(qEl){qEl.value=st.q;qEl.oninput=e=>{const v=e.target.value;clearTimeout(qt);qt=setTimeout(()=>{st.q=v;st.page=0;st._ck='';draw()},120)}}
+  if(psEl){psEl.value=String(st.ps);psEl.onchange=e=>{st.ps=+e.target.value||10;st.page=0;draw()}}
+  const fBtn=$('#'+key+'_first'),pBtn=$('#'+key+'_prev'),nBtn=$('#'+key+'_next'),lBtn=$('#'+key+'_last'),cBtn=$('#'+key+'_csv');
+  if(fBtn)fBtn.onclick=()=>{st.page=0;draw()};
+  if(pBtn)pBtn.onclick=()=>{st.page=Math.max(0,st.page-1);draw()};
+  if(nBtn)nBtn.onclick=()=>{st.page++;draw()};
+  if(lBtn)lBtn.onclick=()=>{const pages=Math.max(1,Math.ceil(getRows().length/st.ps));st.page=pages-1;draw()};
+  if(cBtn)cBtn.onclick=()=>{
+    const rs=getRows(),q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+    const csv=[cfg.csvCols.map(q).join(',')].concat(rs.map(r=>r.map(q).join(','))).join('\n');
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download=cfg.csvName||'data_id_konsumen.csv';a.click();
+  };
+  if(cfg.bindExtra)cfg.bindExtra(()=>{st.page=0;st._ck='';draw()});
+  st._ck='';draw();
+}
+
 /* ---------- tabs ---------- */
 const TABS=[
   ['ov','Ringkasan Eksekutif'],
@@ -1510,10 +1837,11 @@ const TABS=[
   ['h23','Servis & Part (H2/H3)'],
   ['cust','Daftar Pelanggan'],
   ['met','Metodologi & Kualitas'],
+  ['guide','Panduan & Rumus'],
   ['load','Muat Data']
 ];
 const built={};let cur='ov';
-const BUILD={ov:buildOv,clv:buildClv,rel:buildRel,h1:buildH1,h23:buildH23,cust:buildCust,met:buildMet,load:buildLoad};
+const BUILD={ov:buildOv,clv:buildClv,rel:buildRel,h1:buildH1,h23:buildH23,cust:buildCust,met:buildMet,guide:buildGuide,load:buildLoad};
 function show(id){
   cur=id;
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.id==='t-'+id));
@@ -1529,7 +1857,11 @@ function buildOv(){
   const pf=k.profit||1;
   const ld=m.last_dates||{H1:m.coverage?.H1?.rows?m.coverage.H1.end:null,H2:m.coverage?.H2?.rows?m.coverage.H2.end:null,H3:m.coverage?.H3?.rows?m.coverage.H3.end:null};
   const lts=m.last_timestamps||{};
-  let h=`<div class="banner"><div><b>⚠ Catatan Integritas Relasi Data:</b> Pada kunci identitas kuat (<code>KTP</code>, <code>NoHP</code>, <code>NoMesin</code>), irisan antar-tabel H1–H2–H3 adalah <b>0%</b> dan tidak ada transaksi berulang di dalam satu tabel. Dashboard ini memisahkan tegas <b>CLV Historis (Aktual)</b> dari <b>Simulasi Potensi CLV After-Sales</b> agar keputusan level eksekutif tetap akurat dan tidak terkecoh oleh tabrakan nama (<i>false positive</i>).</div></div>`;
+  const idLk=(D.linkage&&D.linkage.ID_Konsumen)||{all3:0,h1_h2:0,h1_h3:0,h2_h3:0};
+  const relBanner=k.all3_n>0
+    ?`<div><b>✔ Relasi Primary Key <code>ID_Konsumen</code> Aktif:</b> Terdeteksi <b>${nf(k.all3_n)}</b> konsumen bertransaksi di <b>ketiga lini (H1∩H2∩H3)</b>, repeat rate <b>${pct(k.repeat_rate,1)}</b>, dan multi-layanan <b>${pct(k.multi_rate,1)}</b>. Buka tab <b>Daftar Pelanggan → Relasi H1∩H2∩H3</b> untuk melihat total belanja mereka per lini.</div>`
+    :`<div><b>⚠ Catatan Integritas Relasi Data (Primary Key: <code>ID_Konsumen</code>):</b> Pada data yang dimuat, irisan <code>ID_Konsumen</code> di ketiga lini (H1∩H2∩H3) adalah <b>0 konsumen</b> (H1∩H2: ${nf(idLk.h1_h2)}, H1∩H3: ${nf(idLk.h1_h3)}, H2∩H3: ${nf(idLk.h2_h3)} fragment pendek). Saat Anda memuat data riil <code>CDB</code> di tab <b>Muat Data</b>, seluruh relasi H1∩H2∩H3 akan terisi otomatis.</div>`;
+  let h=`<div class="banner">${relBanner}</div>`;
   h+=`<div class="kpis" style="margin-bottom:14px">
    ${kpi('Tgl Transaksi Terakhir · H1',esc(ld.H1||'–'),esc(lts.H1||'Penjualan Unit (SPK)'))}
    ${kpi('Tgl Transaksi Terakhir · H2',esc(ld.H2||'–'),esc(lts.H2||'Servis Bengkel (PKB/NJB)'))}
@@ -1564,12 +1896,12 @@ function buildOv(){
   </div>`;
 
   h+=`<div class="kpis">
-   ${kpi('Entitas Pelanggan (Strict)',nf(k.n_cust),`${nf(k.n_rows_raw)} baris mentah → ${nf(k.n_cust)} valid`)}
+   ${kpi('Konsumen Unik (ID_Konsumen)',nf(k.n_cust),`${nf(k.n_rows_raw)} baris mentah → dikelompokkan per ID_Konsumen`)}
    ${kpi('Total Omzet Valid',rp(k.revenue),`H1 ${rp(k.rev_h1)} · H2/H3 ${rp(k.rev_h2+k.rev_h3)}`)}
-   ${kpi('Tren Unit H1 (2024 YoY)',pct(k.yoy24_h1,1),`${pct(k.drop_peak_h1,1)} vs puncak 2021`,'bad')}
-   ${kpi('Irisan KTP/HP/Mesin','0,0%','0 pelanggan terhubung lintas file','bad')}
-   ${kpi('Repeat Rate Aktual','0,0%','basis key kuat (belum ada CRM link)','warn')}
-   ${kpi('Jebakan Nama (False +)',nf(D.name_audit.common_all3),'nama sama di 3 file (pool 112 kata)','warn')}
+   ${kpi('Tren Unit H1 (2024 YoY)',pct(k.yoy24_h1,1),`${pct(k.drop_peak_h1,1)} vs puncak 2021`,k.yoy24_h1<0?'bad':'good')}
+   ${kpi('Konsumen H1∩H2∩H3',nf(k.all3_n||0),'belanja di semua 3 lini',k.all3_n>0?'good':'bad')}
+   ${kpi('Repeat Rate (ID_Konsumen)',pct(k.repeat_rate||0,1),'multi-layanan '+pct(k.multi_rate||0,1),k.repeat_rate>0?'good':'warn')}
+   ${kpi('Jebakan Nama (False +)',nf(D.name_audit.common_all3),'nama sama di 3 file (bukan key)','warn')}
   </div>`;
 
   h+=`<div class="grid g2">
@@ -1746,27 +2078,29 @@ function buildRel(){
   let h=`<h2>1. Cakupan Waktu Antar-Tabel (Mengapa Relasi Terputus)</h2>`;
   h+=card('Timeline Cakupan Tanggal Transaksi','Perhatikan bahwa H2 (Q1 2019) bahkan berakhir 9 bulan sebelum transaksi pertama H1 (Des 2019), sementara H3 hanya mencakup 34 hari.',ch(tl,132));
 
-  h+=`<h2>2. Matriks Relasi / Irisan Kunci Identitas (H1–H2–H3)</h2><div class="grid g2">`;
-  h+=card('Uji join exact-match per kandidat key','Kunci kuat (KTP, NoHP, NoMesin) menunjukkan 0 duplikat internal dan 0 irisan lintas tabel.',tbl(
+  h+=`<h2>2. Matriks Relasi / Irisan Kunci Identitas (Primary Key: ID_Konsumen)</h2><div class="grid g2">`;
+  const lkKeys=['ID_Konsumen','KTP','NoHP','NoMesin','NamaCustomer'].filter(k=>lk[k]);
+  h+=card('Uji join exact-match per kandidat key','ID_Konsumen ditetapkan sebagai primary key utama; NamaCustomer tetap ditampilkan hanya sebagai bukti jebakan false positive.',tbl(
     ['Kunci','Unik H1','Unik H2','Unik H3','H1∩H2','H1∩H3','H2∩H3','H1∩H2∩H3'],
-    ['KTP','NoHP','NoMesin','NamaCustomer'].map(k=>{const r=lk[k];return [
-      k==='NamaCustomer'?`<b>${k}</b> ${pill('warn').replace('Perhatian','False +')}`:`<b>${k}</b>`,
+    lkKeys.map(k=>{const r=lk[k];return [
+      k==='ID_Konsumen'?`<b>${k}</b> ${pill('info').replace('Info','PK')}`:k==='NamaCustomer'?`<b>${k}</b> ${pill('warn').replace('Perhatian','False +')}`:`<b>${k}</b>`,
       nf(r.h1_u),nf(r.h2_u),nf(r.h3_u),
       k==='NamaCustomer'?`<b style="color:var(--warn)">${nf(r.h1_h2)}</b>`:nf(r.h1_h2),
       k==='NamaCustomer'?`<b style="color:var(--warn)">${nf(r.h1_h3)}</b>`:nf(r.h1_h3),
       k==='NamaCustomer'?`<b style="color:var(--warn)">${nf(r.h2_h3)}</b>`:nf(r.h2_h3),
-      k==='NamaCustomer'?`<b style="color:var(--bad)">${nf(r.all3)}</b>`:nf(r.all3)
+      k==='NamaCustomer'?`<b style="color:var(--bad)">${nf(r.all3)}</b>`:(k==='ID_Konsumen'&&r.all3>0?`<b style="color:var(--good)">${nf(r.all3)}</b>`:nf(r.all3))
     ]}),
     ['','n','n','n','n','n','n','n']
   ));
-  h+=card('Perbandingan Dampak: Strict Key vs Join Nama Naif','Mengapa tim data dilarang menggabungkan pelanggan berdasarkan nama saja.',
+  const iq=D.id_quality||{};
+  h+=card('Perbandingan Dampak: Primary Key ID_Konsumen vs Join Nama Naif','Mengapa tim data dilarang menggabungkan pelanggan berdasarkan nama saja.',
     barH([
-      {l:'Strict Key (KTP/HP/Mesin) — Repeat',v:0,tv:'0,0%',c:COL(1)},
-      {l:'Strict Key — Multi-layanan',v:0,tv:'0,0%',c:COL(1)},
+      {l:'ID_Konsumen — Repeat Aktual',v:(D.kpi.repeat_rate||0)*100,tv:pct(D.kpi.repeat_rate||0,1),c:COL(1)},
+      {l:'ID_Konsumen — Multi-layanan',v:(D.kpi.multi_rate||0)*100,tv:pct(D.kpi.multi_rate||0,1),c:COL(3)},
       {l:'Naive Nama — Repeat Palsu',v:na.naive.repeat_rate*100,tv:pct(na.naive.repeat_rate,1),c:COL(8)},
       {l:'Naive Nama — Multi-layanan Palsu',v:na.naive.multi_rate*100,tv:pct(na.naive.multi_rate,1),c:COL(2)}
     ],{name:'Persentase'})+
-    `<p class="note" style="margin-top:10px">Pool nama pada ketiga file identik dan sangat kecil: hanya <b>${na.pool_tokens} kata unik</b> (${na.first_tokens} kata depan, ${na.last_tokens} kata belakang). Akibatnya, <b>${nf(na.common_all3)}</b> nama muncul di ketiga file secara kebetulan — seolah-olah ada <b>${nf(na.naive.all3_n)}</b> pelanggan H1+H2+H3 padahal <b>0</b> di dunia nyata.</p>`);
+    `<p class="note" style="margin-top:10px">${iq.H2?`<b>Audit kualitas <code>ID_Konsumen</code>:</b> null/placeholder (<code>-</code>) — H1: <b>${nf(iq.H1.null_or_placeholder)}</b>, H2: <b>${nf(iq.H2.null_or_placeholder)}</b>, H3: <b>${nf(iq.H3.null_or_placeholder)}</b> · ID pendek (&lt;10 karakter) — H1: <b>${nf(iq.H1.short_lt10)}</b>, H2: <b>${nf(iq.H2.short_lt10)}</b>, H3: <b>${nf(iq.H3.short_lt10)}</b> (${nf(iq.h2_h3_short_overlap)} irisan H2∩H3 berupa fragment pendek).`:''} Pool nama pada ketiga file identik (<b>${na.pool_tokens} kata unik</b>) sehingga <b>${nf(na.common_all3)}</b> nama muncul di 3 file secara kebetulan.</p>`);
   h+=`</div>`;
 
   h+=`<h2>3. Bukti Empiris Tabrakan Nama (False Positive)</h2>`;
@@ -1794,18 +2128,73 @@ function buildRel(){
 }
 
 /* ---------- 4. PENJUALAN UNIT (H1) ---------- */
-let h1key='ALL';
+let h1key='ALL', h1PivMode='units';
 function buildH1(){
   if(!(h1key in D.h1))h1key='ALL';
-  return `<div class="filters"><label for="dsel"><b>Filter Dealer:</b></label><select id="dsel"><option value="ALL">Semua dealer (${nf(D.h1.ALL.units)} unit)</option>${D.dealers.map(d=>`<option value="${esc(d)}">Dealer ${esc(d)} (${nf(D.h1[d].units)} unit)</option>`).join('')}</select><span class="note">Tgl transaksi terakhir H1: <b>${esc(D.meta.coverage.H1.rows?D.meta.coverage.H1.end:'–')}</b> · Seluruh KPI &amp; grafik mengikuti pilihan dealer.</span></div><div id="h1body"></div>`;
+  return `<div class="filters"><label for="dsel"><b>Filter Dealer:</b></label><select id="dsel"><option value="ALL">Semua dealer (${nf(D.h1.ALL.units)} unit)</option>${D.dealers.map(d=>`<option value="${esc(d)}">Dealer ${esc(d)} (${nf(D.h1[d].units)} unit)</option>`).join('')}</select><span class="note">Tgl transaksi terakhir H1: <b>${esc(D.meta.coverage.H1.rows?D.meta.coverage.H1.end:'–')}</b> · Primary key konsumen: <code>ID_Konsumen</code>.</span></div><div id="h1body"></div>`;
+}
+function renderDealerPivot(){
+  const pv=D.dealer_pivot;
+  if(!pv||!pv.rows||!pv.rows.length)return `<div class="note">Tidak ada data dealer.</div>`;
+  const yrs=pv.years||[],isU=h1PivMode==='units';
+  const heads=['Dealer',...yrs.map(String),'Total',pv.yoy_label||'YoY'];
+  const al=['',...yrs.map(()=>'n'),'n','n'];
+  const fmtCell=v=>isU?nf(v):rp(v);
+  const rows=pv.rows.map(r=>{
+    const vals=yrs.map(y=>fmtCell((isU?r.units:r.rev)[String(y)]||0));
+    const tot=fmtCell(isU?r.total_units:r.total_rev);
+    const yoy=isU?r.yoy_units:r.yoy_rev;
+    const yoyHtml=yoy==null?'–':`<span style="color:${yoy<0?'var(--bad)':'var(--good)'};font-weight:600">${yoy>0?'+':''}${pct(yoy,1)}</span>`;
+    return [`<b>${esc(r.d)}</b>`,...vals,`<b>${tot}</b>`,yoyHtml];
+  });
+  if(pv.total){
+    const tv=yrs.map(y=>`<b>${fmtCell((isU?pv.total.units:pv.total.rev)[String(y)]||0)}</b>`);
+    const tt=`<b>${fmtCell(isU?pv.total.total_units:pv.total.total_rev)}</b>`;
+    const ty=isU?pv.total.yoy_units:pv.total.yoy_rev;
+    const tyHtml=ty==null?'–':`<b style="color:${ty<0?'var(--bad)':'var(--good)'}">${ty>0?'+':''}${pct(ty,1)}</b>`;
+    rows.push(['<b>TOTAL</b>',...tv,tt,tyHtml]);
+  }
+  return tbl(heads,rows,al);
+}
+function mountH1Tables(){
+  const pvHost=$('#h1PivTbl'),bU=$('#h1PivU'),bR=$('#h1PivR');
+  if(pvHost){
+    const drawPv=()=>{pvHost.innerHTML=renderDealerPivot();if(bU&&bR){bU.classList.toggle('on',h1PivMode==='units');bR.classList.toggle('on',h1PivMode==='rev')}};
+    if(bU)bU.onclick=()=>{h1PivMode='units';drawPv()};
+    if(bR)bR.onclick=()=>{h1PivMode='rev';drawPv()};
+    drawPv();
+  }
+  mountIdTable('h1id',{
+    getRows:()=>D.h1_by_id||[],
+    extraKey:()=>h1key,
+    filter:r=>h1key==='ALL'||r[3]===h1key,
+    searchCols:[0,1,2,3],
+    defaultSort:6,
+    defaultDir:-1,
+    csvName:`pengeluaran_id_konsumen_h1_${h1key}.csv`,
+    csvCols:['ID_Konsumen','Nama','HP','Dealer Terakhir','Jml Trx','Tgl Terakhir','Total Belanja H1','Profit H1'],
+    cols:[
+      [0,'ID_Konsumen','',v=>`<code>${esc(v)}</code>`],
+      [1,'Nama',''],
+      [2,'HP',''],
+      [3,'Dealer',''],
+      [4,'Jml Trx','n',v=>nf(v)],
+      [5,'Tgl Terakhir',''],
+      [6,'Total Belanja H1','n',v=>`<b>${rpf(v)}</b>`],
+      [7,'Profit H1','n',v=>rpf(v)]
+    ],
+    stat:(rs,tot)=>{const sum=rs.reduce((a,r)=>a+r[6],0);return `<b>${nf(rs.length)}</b> dari ${nf(tot)} ID_Konsumen · total belanja H1 <b>${rp(sum)}</b> · rata-rata <b>${rp(rs.length?sum/rs.length:0)}</b>`}
+  });
 }
 buildH1.after=()=>{
   if(!(h1key in D.h1))h1key='ALL';
   $('#dsel').value=h1key;
-  $('#dsel').addEventListener('change',e=>{h1key=e.target.value;pend=[];$('#h1body').innerHTML=h1Body();pend.forEach(f=>f());pend=[]});
+  $('#dsel').addEventListener('change',e=>{h1key=e.target.value;pend=[];$('#h1body').innerHTML=h1Body();pend.forEach(f=>f());pend=[];mountH1Tables()});
   $('#h1body').innerHTML=h1Body();
+  pend.forEach(f=>f());pend=[];
+  mountH1Tables();
 };
-buildH1.redraw=()=>{$('#h1body').innerHTML=h1Body()};
+buildH1.redraw=()=>{$('#h1body').innerHTML=h1Body();pend.forEach(f=>f());pend=[];mountH1Tables()};
 function h1Body(){
   const o=D.h1[h1key]||D.h1.ALL;
   if(!o||!o.units){
@@ -1851,15 +2240,12 @@ function h1Body(){
   h+=card('Transaksi per hari dalam seminggu','Dasar penjadwalan staf showroom.',ch(el=>colChart(el,DOW,[{n:'Transaksi',c:COL(1),v:o.dow,f:nf}],{fmt:nf,labels:1,h:190,aria:'Hari H1'}),190));
   h+=card('Transaksi per jam (UTC)','Puncak transaksi terjadi pada pukul 14:00–16:00 UTC.',ch(el=>colChart(el,o.hour.x.map(x=>String(x).padStart(2,'0')),[{n:'Transaksi',c:COL(3),v:o.hour.v,f:nf}],{fmt:nf,h:190,aria:'Jam H1'}),190));
   h+=`</div>`;
-  if(h1key==='ALL'){
-    h+=`<h2>Perbandingan Performa Dealer</h2>`+card('Komparasi Dealer 00399 vs 01888',null,tbl(
-      ['Dealer','Unit Total','Omzet','Harga Avg','% Kredit','Unit 2023','Unit 2024','YoY 2024'],
-      D.dealer_tbl.map(d=>[
-        `<b>${esc(d.d)}</b>`,nf(d.units),rp(d.rev),rp(d.avg),pct(d.credit,1),nf(d.u23),nf(d.u24),
-        `<span style="color:${(d.yoy24||0)<0?'var(--bad)':'var(--good)'};font-weight:600">${pct(d.yoy24,1)}</span>`
-      ]),['','n','n','n','n','n','n','n']
-    ));
-  }
+  h+=`<h2>Perbandingan Dealer per Tahun (Tahun sebagai Kolom)</h2>`+
+    `<div class="card"><div class="mode-row" style="margin-bottom:10px"><div><h3>Matriks Dealer × Tahun</h3><p class="sub" style="margin:2px 0 0">Setiap tahun ditampilkan sebagai kolom untuk membandingkan performa antar dealer secara horizontal.</p></div>`+
+    `<div class="seg-ctrl"><button type="button" id="h1PivU" class="${h1PivMode==='units'?'on':''}">Unit</button><button type="button" id="h1PivR" class="${h1PivMode==='rev'?'on':''}">Omzet (Rp)</button></div></div>`+
+    `<div id="h1PivTbl"></div></div>`;
+  h+=`<h2>Pengeluaran per ID_Konsumen (H1)</h2>`+
+    `<div class="card"><h3>Total Belanja Unit per ID_Konsumen</h3><p class="sub">Dikelompokkan berdasarkan <code>ID_Konsumen</code> (mengikuti filter dealer di atas). Pilih jumlah baris: <b>10, 50, 100, atau 1000</b>.</p>${idTableShell('h1id','Cari ID_Konsumen / nama / HP / dealer…')}</div>`;
   return h;
 }
 
@@ -1885,7 +2271,7 @@ function buildH23(){
    h+=card('10 Transaksi Servis Terbesar (totalBayar)',null,tbl(['PKB','Pelanggan','Tanggal','amountpart','totalBayar'],a.top.map(t=>[
      `<code>${esc(t.id)}</code>`,esc(t.n),t.tgl,rp(t.part),rp(t.rev)
    ]),['','','','n','n']));
-   h+=`</div>`;
+   h+=`</div><div class="card" style="margin-top:16px"><h3>Pengeluaran Servis (H2) per ID_Konsumen</h3><p class="sub">Akumulasi total belanja bengkel &amp; frekuensi kunjungan per <code>ID_Konsumen</code>. Pilih jumlah baris: <b>10, 50, 100, atau 1000</b>.</p>${idTableShell('h2id','Cari ID_Konsumen / nama / HP…')}</div>`;
   }
 
   h+=`<h2>Penjualan Suku Cadang Counter (H3 · NSC) <span class="note" style="font-weight:500">· Tgl transaksi terakhir: <b>${esc(h3End)}</b></span></h2>`;
@@ -1907,7 +2293,7 @@ function buildH23(){
    h+=card('10 Transaksi Suku Cadang Terbesar',null,tbl(['NoNSC','Pelanggan','Tanggal','NoMesin?','Nilai'],b.top.map(t=>[
      `<code>${esc(t.id)}</code>`,esc(t.n),t.tgl,t.has_mesin?'Ada':'Kosong',rp(t.rev)
    ]),['','','','','n']));
-   h+=`</div>`;
+   h+=`</div><div class="card" style="margin-top:16px"><h3>Pengeluaran Suku Cadang (H3) per ID_Konsumen</h3><p class="sub">Akumulasi total belanja part counter &amp; frekuensi pembelian per <code>ID_Konsumen</code>. Pilih jumlah baris: <b>10, 50, 100, atau 1000</b>.</p>${idTableShell('h3id','Cari ID_Konsumen / nama / HP…')}</div>`;
   }
 
   // Benchmark konversi H1 -> H2/H3
@@ -1922,79 +2308,160 @@ function buildH23(){
   ));
   return h;
 }
+function mountH23Tables(){
+  mountIdTable('h2id',{
+    getRows:()=>D.h2_by_id||[],
+    searchCols:[0,1,2],
+    defaultSort:7,
+    defaultDir:-1,
+    csvName:'pengeluaran_id_konsumen_h2.csv',
+    csvCols:['ID_Konsumen','Nama','HP','Jml Trx','Berbayar','Klaim/Gratis','Tgl Terakhir','Total Belanja H2','Profit H2'],
+    cols:[
+      [0,'ID_Konsumen','',v=>`<code>${esc(v)}</code>`],
+      [1,'Nama',''],
+      [2,'HP',''],
+      [3,'Jml Trx','n',v=>nf(v)],
+      [4,'Berbayar','n',v=>nf(v)],
+      [5,'Gratis','n',v=>nf(v)],
+      [6,'Tgl Terakhir',''],
+      [7,'Total Belanja H2','n',v=>`<b>${rpf(v)}</b>`],
+      [8,'Profit H2','n',v=>rpf(v)]
+    ],
+    stat:(rs,tot)=>{const sum=rs.reduce((a,r)=>a+r[7],0);return `<b>${nf(rs.length)}</b> dari ${nf(tot)} ID_Konsumen · total belanja H2 <b>${rp(sum)}</b> · rata-rata <b>${rp(rs.length?sum/rs.length:0)}</b>`}
+  });
+  mountIdTable('h3id',{
+    getRows:()=>D.h3_by_id||[],
+    searchCols:[0,1,2],
+    defaultSort:5,
+    defaultDir:-1,
+    csvName:'pengeluaran_id_konsumen_h3.csv',
+    csvCols:['ID_Konsumen','Nama','HP','Jml Trx','Tgl Terakhir','Total Belanja H3','Profit H3'],
+    cols:[
+      [0,'ID_Konsumen','',v=>`<code>${esc(v)}</code>`],
+      [1,'Nama',''],
+      [2,'HP',''],
+      [3,'Jml Trx','n',v=>nf(v)],
+      [4,'Tgl Terakhir',''],
+      [5,'Total Belanja H3','n',v=>`<b>${rpf(v)}</b>`],
+      [6,'Profit H3','n',v=>rpf(v)]
+    ],
+    stat:(rs,tot)=>{const sum=rs.reduce((a,r)=>a+r[5],0);return `<b>${nf(rs.length)}</b> dari ${nf(tot)} ID_Konsumen · total belanja H3 <b>${rp(sum)}</b> · rata-rata <b>${rp(rs.length?sum/rs.length:0)}</b>`}
+  });
+}
+buildH23.after=mountH23Tables;
+buildH23.redraw=mountH23Tables;
 
-/* ---------- 6. DAFTAR PELANGGAN ---------- */
-const CS={q:'',src:'',tier:'',seg:'',sort:14,dir:-1,page:0,ps:25,_cacheKey:'',_rs:[]};
+/* ---------- 6. DAFTAR PELANGGAN (SEMUA + RELASI H1∩H2∩H3) ---------- */
+let custView='all'; // 'all' | 'all3'
 function buildCust(){
-  const rows=D.table;
-  const u=i=>{const s=new Set();for(let k=0;k<rows.length;k++)s.add(rows[k][i]);return [...s].sort()};
-  const sel=(id,l,i)=>`<select id="${id}"><option value="">${l}</option>${u(i).map(v=>`<option>${esc(v)}</option>`).join('')}</select>`;
-  const capNote=rows.length<D.kpi.n_cust
-    ?`Seluruh <b>${nf(D.kpi.n_cust)}</b> baris valid telah dihitung penuh di semua KPI &amp; grafik. Tabel interaktif menampilkan <b>${nf(rows.length)}</b> baris teratas berdasarkan profit baseline (batas aman memori browser / snapshot HTML).`
-    :`Menampilkan seluruh <b>${nf(rows.length)}</b> entitas pelanggan valid yang dimuat ke dashboard (dari total ${nf(D.kpi.n_cust)}).`;
-  return `<div class="filters">
-   <input type="text" id="q" placeholder="Cari ID / Ref / nama / HP / provinsi…" style="min-width:250px">
-   ${sel('fsrc','Semua sumber',1)}${sel('ftier','Semua tier',12)}${sel('fseg','Semua status RFM',11)}
-   <select id="fps" aria-label="Baris per halaman">${[25,50,100,250].map(n=>`<option value="${n}" ${CS.ps===n?'selected':''}>${n} / hal</option>`).join('')}</select>
-   <button class="btn" id="csv">Unduh CSV (semua hasil filter)</button>
+  const lk=(D.linkage&&D.linkage.ID_Konsumen)||{h1_h2:0,h1_h3:0,h2_h3:0,all3:0};
+  const all3Rows=D.all3_by_id||[];
+  return `<div class="mode-row" style="margin-bottom:14px">
+   <div class="seg-ctrl" role="tablist" aria-label="Pilihan tampilan daftar konsumen">
+    <button type="button" id="cvAll" class="${custView==='all'?'on':''}">Semua Konsumen (${nf(D.table.length)})</button>
+    <button type="button" id="cvAll3" class="${custView==='all3'?'on':''}">Relasi H1 ∩ H2 ∩ H3 (${nf(all3Rows.length)})</button>
+   </div>
+   <span class="note">Primary Key: <code>ID_Konsumen</code> · pilihan tampil: <b>10, 50, 100, 1000</b> baris/halaman</span>
   </div>
-  <div class="card">
-   <div id="cstat" class="note" style="margin-bottom:8px"></div>
-   <div id="ctab"></div>
-   <div class="pager"><button class="btn" id="pfirst">« Awal</button><button class="btn" id="pv">‹ Sebelumnya</button><span id="pg" class="note"></span><button class="btn" id="nx">Berikutnya ›</button><button class="btn" id="plast">Akhir »</button></div>
-   <p class="note" style="margin-top:8px">${capNote} Nama &amp; nomor HP disamarkan untuk praktik privasi yang baik.</p>
-  </div>`;
+  <div id="custBody"></div>`;
+}
+function renderCustBody(){
+  const host=$('#custBody');if(!host)return;
+  const bAll=$('#cvAll'),b3=$('#cvAll3');
+  if(bAll&&b3){bAll.classList.toggle('on',custView==='all');b3.classList.toggle('on',custView==='all3')}
+  if(custView==='all'){
+    const rows=D.table;
+    const u=i=>{const s=new Set();for(let k=0;k<rows.length;k++)s.add(rows[k][i]);return [...s].sort()};
+    const sel=(id,l,i)=>`<select id="${id}"><option value="">${l}</option>${u(i).map(v=>`<option>${esc(v)}</option>`).join('')}</select>`;
+    const capNote=rows.length<D.kpi.n_cust
+      ?`Seluruh <b>${nf(D.kpi.n_cust)}</b> konsumen unik dihitung penuh di semua KPI &amp; grafik. Tabel menampilkan top <b>${nf(rows.length)}</b> berdasarkan profit baseline.`
+      :`Menampilkan seluruh <b>${nf(rows.length)}</b> konsumen unik (dikelompokkan per <code>ID_Konsumen</code>).`;
+    host.innerHTML=`<div class="card"><h3>Semua Konsumen (Grouped by ID_Konsumen)</h3><p class="sub">${capNote} Nama &amp; HP disamarkan.</p>${idTableShell('call','Cari ID_Konsumen / nama / HP / provinsi…',`${sel('call_src','Semua sumber',1)}${sel('call_tier','Semua tier',11)}${sel('call_seg','Semua status RFM',10)}`)}</div>`;
+    let fSrc='',fTier='',fSeg='';
+    mountIdTable('call',{
+      getRows:()=>D.table,
+      searchCols:[0,1,2,3,4,8],
+      defaultSort:16,
+      defaultDir:-1,
+      extraKey:()=>fSrc+'|'+fTier+'|'+fSeg,
+      filter:r=>(!fSrc||r[1]===fSrc)&&(!fTier||r[11]===fTier)&&(!fSeg||r[10]===fSeg),
+      bindExtra:refresh=>{
+        const s1=$('#call_src'),s2=$('#call_tier'),s3=$('#call_seg');
+        if(s1)s1.onchange=e=>{fSrc=e.target.value;refresh()};
+        if(s2)s2.onchange=e=>{fTier=e.target.value;refresh()};
+        if(s3)s3.onchange=e=>{fSeg=e.target.value;refresh()};
+      },
+      csvName:'daftar_konsumen_id_konsumen.csv',
+      csvCols:D.table_cols,
+      cols:[
+        [0,'ID_Konsumen','',v=>`<code>${esc(v)}</code>`],
+        [1,'Sumber','',v=>tag(v)],
+        [2,'Nama',''],
+        [3,'HP',''],
+        [4,'Provinsi',''],
+        [7,'Tgl Terakhir',''],
+        [9,'Jml Trx','n',v=>nf(v)],
+        [10,'Status RFM',''],
+        [11,'Tier',''],
+        [12,'Belanja H1','n',v=>rpf(v)],
+        [13,'Belanja H2','n',v=>rpf(v)],
+        [14,'Belanja H3','n',v=>rpf(v)],
+        [15,'Total Belanja','n',v=>`<b>${rpf(v)}</b>`],
+        [16,'Total Profit','n',v=>rpf(v)]
+      ],
+      stat:(rs,tot)=>{const sp=rs.reduce((a,r)=>a+r[15],0),pf=rs.reduce((a,r)=>a+r[16],0);return `<b>${nf(rs.length)}</b> dari ${nf(tot)} ID_Konsumen · total belanja <b>${rp(sp)}</b> · total profit <b>${rp(pf)}</b>`}
+    });
+  }else{
+    const lk=(D.linkage&&D.linkage.ID_Konsumen)||{h1_h2:0,h1_h3:0,h2_h3:0,all3:0};
+    const all3=D.all3_by_id||[];
+    const totH1=all3.reduce((a,r)=>a+r[5],0),totH2=all3.reduce((a,r)=>a+r[7],0),totH3=all3.reduce((a,r)=>a+r[9],0),totAll=all3.reduce((a,r)=>a+r[11],0);
+    host.innerHTML=`<div class="kpis" style="margin-bottom:14px">
+      ${kpi('H1 ∩ H2',nf(lk.h1_h2),'beli unit + servis')}
+      ${kpi('H1 ∩ H3',nf(lk.h1_h3),'beli unit + part')}
+      ${kpi('H2 ∩ H3',nf(lk.h2_h3),'servis + part')}
+      ${kpi('H1 ∩ H2 ∩ H3 (Loyal 3 Lini)',nf(all3.length),'total belanja '+rp(totAll),all3.length>0?'good':'warn')}
+    </div>
+    <div class="card">
+      <h3>Relasi Konsumen Lintas Ketiga Lini (H1 ∩ H2 ∩ H3)</h3>
+      <p class="sub">Hanya menampilkan <code>ID_Konsumen</code> yang tercatat bertransaksi di <b>H1 (Unit)</b>, <b>H2 (Servis)</b>, <b>DAN H3 (Suku Cadang)</b> sekaligus, beserta total budget yang dikeluarkan di masing-masing lini jaringan kita.</p>
+      ${idTableShell('call3','Cari ID_Konsumen / nama / HP / dealer…')}
+    </div>`;
+    mountIdTable('call3',{
+      getRows:()=>D.all3_by_id||[],
+      searchCols:[0,1,2,3],
+      defaultSort:11,
+      defaultDir:-1,
+      csvName:'relasi_konsumen_h1_h2_h3.csv',
+      csvCols:['ID_Konsumen','Nama','HP','Dealer','Trx H1','Belanja H1','Trx H2','Belanja H2','Trx H3','Belanja H3','Total Trx','Total Belanja','Total Profit','Tgl Terakhir','Tier'],
+      cols:[
+        [0,'ID_Konsumen','',v=>`<code>${esc(v)}</code>`],
+        [1,'Nama',''],
+        [2,'HP',''],
+        [3,'Dealer',''],
+        [4,'Trx H1','n',v=>nf(v)],
+        [5,'Belanja H1','n',v=>rpf(v)],
+        [6,'Trx H2','n',v=>nf(v)],
+        [7,'Belanja H2','n',v=>rpf(v)],
+        [8,'Trx H3','n',v=>nf(v)],
+        [9,'Belanja H3','n',v=>rpf(v)],
+        [10,'Total Trx','n',v=>nf(v)],
+        [11,'Total Belanja','n',v=>`<b>${rpf(v)}</b>`],
+        [12,'Total Profit','n',v=>rpf(v)],
+        [13,'Tgl Terakhir',''],
+        [14,'Tier','']
+      ],
+      emptyHtml:`<div class="banner" style="margin:6px 0 0"><div><b>0 <code>ID_Konsumen</code> ditemukan di ketiga lini (H1 ∩ H2 ∩ H3)</b> pada data saat ini (H1∩H2: ${nf(lk.h1_h2)}, H1∩H3: ${nf(lk.h1_h3)}, H2∩H3: ${nf(lk.h2_h3)}). Pada data sintetik, <code>ID_Konsumen</code> tidak saling beririsan di semua 3 file; saat Anda mengunggah file riil <code>CDB</code> di tab <b>Muat Data</b>, seluruh konsumen yang bertransaksi di H1, H2, dan H3 otomatis tampil di sini lengkap dengan budget per lini.</div></div>`,
+      stat:(rs,tot)=>{const h1s=rs.reduce((a,r)=>a+r[5],0),h2s=rs.reduce((a,r)=>a+r[7],0),h3s=rs.reduce((a,r)=>a+r[9],0),al=rs.reduce((a,r)=>a+r[11],0);return `<b>${nf(rs.length)}</b> dari ${nf(tot)} konsumen loyal 3 lini · H1 <b>${rp(h1s)}</b> · H2 <b>${rp(h2s)}</b> · H3 <b>${rp(h3s)}</b> · Total <b>${rp(al)}</b>`}
+    });
+  }
 }
 buildCust.after=()=>{
-  const map={q:'q',fsrc:'src',ftier:'tier',fseg:'seg'};
-  let qt;
-  Object.keys(map).forEach(i=>$('#'+i).addEventListener('input',e=>{
-    const val=e.target.value;
-    if(i==='q'){clearTimeout(qt);qt=setTimeout(()=>{CS.q=val;CS.page=0;CS._cacheKey='';drawCust()},120)}
-    else{CS[map[i]]=val;CS.page=0;CS._cacheKey='';drawCust()}
-  }));
-  $('#fps').onchange=e=>{CS.ps=+e.target.value||25;CS.page=0;drawCust()};
-  $('#pfirst').onclick=()=>{CS.page=0;drawCust()};
-  $('#pv').onclick=()=>{CS.page=Math.max(0,CS.page-1);drawCust()};
-  $('#nx').onclick=()=>{CS.page++;drawCust()};
-  $('#plast').onclick=()=>{const pages=Math.max(1,Math.ceil(getFilteredSorted().length/CS.ps));CS.page=pages-1;drawCust()};
-  $('#csv').onclick=()=>{
-    const rs=getFilteredSorted();const q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
-    const t=[D.table_cols.map(q).join(',')].concat(rs.map(r=>r.map(q).join(','))).join('\n');
-    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+t],{type:'text/csv'}));a.download='pelanggan_clv_h123_all.csv';a.click();
-  };
-  $('#q').value=CS.q;$('#fsrc').value=CS.src;$('#ftier').value=CS.tier;$('#fseg').value=CS.seg;$('#fps').value=String(CS.ps);CS._cacheKey='';drawCust();
+  const bAll=$('#cvAll'),b3=$('#cvAll3');
+  if(bAll)bAll.onclick=()=>{custView='all';renderCustBody()};
+  if(b3)b3.onclick=()=>{custView='all3';renderCustBody()};
+  renderCustBody();
 };
-buildCust.redraw=()=>{CS._cacheKey=''};
-function filt(){
-  const q=CS.q.toLowerCase();
-  return D.table.filter(r=>(!CS.src||r[1]===CS.src)&&(!CS.tier||r[12]===CS.tier)&&(!CS.seg||r[11]===CS.seg)&&(!q||(r[0]+' '+r[2]+' '+r[3]+' '+r[4]+' '+r[5]).toLowerCase().includes(q)));
-}
-function getFilteredSorted(){
-  const key=[CS.q,CS.src,CS.tier,CS.seg,CS.sort,CS.dir,D.table.length,D.meta.generated].join('\u0001');
-  if(CS._cacheKey===key)return CS._rs;
-  const rs=filt(),s=CS.sort,d=CS.dir;
-  rs.sort((a,b)=>{const x=a[s],y=b[s];return (x==null?'':x)<(y==null?'':y)?-d:(x==null?'':x)>(y==null?'':y)?d:0});
-  CS._cacheKey=key;CS._rs=rs;
-  return rs;
-}
-const CC=[[0,'ID',''],[1,'Sumber',''],[2,'Ref Transaksi',''],[3,'Nama',''],[4,'HP',''],[5,'Provinsi',''],[8,'Tgl Transaksi',''],[9,'Dealer',''],[10,'Segmen',''],[11,'Status RFM',''],[12,'Tier',''],[13,'Omzet','n'],[14,'Profit Baseline','n']];
-function drawCust(){
-  const rs=getFilteredSorted();
-  const pages=Math.max(1,Math.ceil(rs.length/CS.ps));CS.page=Math.min(Math.max(0,CS.page),pages-1);
-  const pr=rs.slice(CS.page*CS.ps,(CS.page+1)*CS.ps);
-  const tot=rs.reduce((a,r)=>a+r[14],0);
-  $('#cstat').innerHTML=`<b>${nf(rs.length)}</b> dari ${nf(D.table.length)} pelanggan · total profit baseline <b>${rp(tot)}</b> · rata-rata <b>${rp(rs.length?tot/rs.length:0)}</b>`;
-  $('#ctab').innerHTML=`<div class="scroll"><table><thead><tr>${CC.map(c=>`<th class="sortable ${c[2]}" data-i="${c[0]}" aria-sort="${CS.sort===c[0]?(CS.dir>0?'ascending':'descending'):'none'}">${c[1]}${CS.sort===c[0]?(CS.dir>0?' ▲':' ▼'):''}</th>`).join('')}</tr></thead><tbody>${pr.map(r=>`<tr>${CC.map(c=>{
-    let v=r[c[0]];
-    if(c[0]===1)v=tag(v);
-    else if(c[0]===13||c[0]===14)v=rpf(v);
-    else v=esc(v==null?'–':v);
-    return `<td class="${c[2]}">${v}</td>`;
-  }).join('')}</tr>`).join('')}</tbody></table></div>`;
-  $('#pg').textContent=`Halaman ${nf(CS.page+1)} dari ${nf(pages)}`;
-  document.querySelectorAll('#ctab th').forEach(th=>th.onclick=()=>{const i=+th.dataset.i;if(CS.sort===i)CS.dir*=-1;else{CS.sort=i;CS.dir=-1}CS._cacheKey='';drawCust()});
-}
+buildCust.redraw=renderCustBody;
 
 /* ---------- 7. METODOLOGI & KUALITAS DATA ---------- */
 function buildMet(){
@@ -2029,6 +2496,72 @@ function buildMet(){
    </ul></div>
   </div>`;
   return h;
+}
+
+/* ---------- 7b. PANDUAN & RUMUS ---------- */
+function buildGuide(){
+  const m=D.meta;
+  const menus=[
+    ['1. Ringkasan Eksekutif',
+     'Tanggal transaksi terakhir H1/H2/H3, jumlah data masuk, profit historis (CLV baseline), komposisi profit per lini, Kurva Lorenz konsentrasi nilai, temuan strategis otomatis, tier CLV, dan simulator cepat ROI kampanye retensi.',
+     'Agregasi per ID_Konsumen + analisis konsentrasi Pareto/Lorenz + simulasi ROI linear.',
+     '<code>Profit = Omzet × Margin</code> (H1: '+pct(m.margins.H1,0)+', H2: '+pct(m.margins.H2,0)+', H3: '+pct(m.margins.H3,0)+'). <code>ROI = (Profit_Konversi − Biaya_CRM) / Biaya_CRM</code>. <code>Kurva Lorenz(p%) = ΣProfit(Top p% konsumen) / ΣProfit_Total</code>.'],
+    ['2. CLV & Loyalitas',
+     'Distribusi CLV baseline, Simulator CLV Proyeksi 12–60 bulan (NPV/DCF), segmentasi status Recency/RFM dengan playbook aksi, dan tabel kohort pembeli unit H1 beserta estimasi potensi profit servis kumulatif.',
+     'Discounted Cash Flow (DCF / NPV) dengan peluruhan retensi 15%/tahun + segmentasi RFM berbasis selisih hari terhadap tanggal transaksi terakhir global.',
+     '<code>CLV_DCF = P_H1(T0) + Σ_{t=1..T} [ (P_H2(t) + P_H3(t) + P_Repeat_H1(t)) / (1 + r)^t ]</code> dengan <code>decay = 0,85^(t−1)</code>. Kohort: <code>Est_Profit_H2 = Unit × Usia(thn) × 2 × Tiket_Avg_H2 × Margin_H2</code>.'],
+    ['3. Relasi Data & Audit',
+     'Timeline cakupan tanggal H1/H2/H3, matriks irisan exact-match per kandidat kunci (ID_Konsumen, KTP, NoHP, NoMesin, NamaCustomer), perbandingan Primary Key vs Join Nama naif, contoh tabrakan nama, audit kualitas ID_Konsumen, peta skema kanonik, dan roadmap eksekutif 0–180 hari.',
+     'Exact-match set intersection (<code>S1 ∩ S2</code>, <code>S1 ∩ S3</code>, <code>S2 ∩ S3</code>, <code>S1 ∩ S2 ∩ S3</code>) dan deteksi false positive nama.',
+     '<code>ID_Konsumen</code> dinormalisasi (trim + uppercase), placeholder (<code>-</code>, kosong, <code>NA</code>, <code>NULL</code>) ditolak agar tidak menyatukan orang berbeda. Baris tanpa ID valid dipisahkan sebagai <code>UNLINKED:&lt;tx_id&gt;</code>.'],
+    ['4. Penjualan Unit (H1)',
+     'Filter dealer, tren unit/omzet/kredit bulanan, ringkasan tahunan & YoY, top 15 model, Tunai vs Kredit & leasing ternormalisasi, rentang harga, demografi usia/gender/provinsi dari NIK, pola hari/jam, matriks perbandingan Dealer × Tahun (tahun sebagai kolom, toggle Unit/Omzet), dan tabel Pengeluaran per ID_Konsumen (10/50/100/1000).',
+     'Time-series aggregation, pivot Dealer × Tahun, parsing NIK 16 digit (kode wilayah + tanggal lahir; tanggal +40 = perempuan), dan grouping pengeluaran per <code>ID_Konsumen</code>.',
+     '<code>YoY = (Nilai_T − Nilai_{T−1}) / Nilai_{T−1}</code>. Pengeluaran H1 per konsumen: <code>ΣTotal(Total &gt; 0) GROUP BY ID_Konsumen</code>; tanggal terakhir = <code>MAX(tgl_jual_customer)</code>.'],
+    ['5. Servis & Part (H2/H3)',
+     'KPI & grafik harian H2 (servis bengkel) dan H3 (suku cadang counter), distribusi nilai tiket, beban hari sibuk, top 10 transaksi, tabel Pengeluaran per ID_Konsumen terpisah untuk H2 dan H3 (10/50/100/1000), serta tabel skenario cross-sell H1 → H2/H3.',
+     'Distribusi kuantil (median, P90, max), konsentrasi Pareto (top 1% & top 10% omzet H3), dan grouping per <code>ID_Konsumen</code>.',
+     'H2 mempertahankan <code>totalBayar ≥ 0</code> (0 = kunjungan gratis/klaim). H3 hanya menghitung <code>amount &gt; 0</code>. Cross-sell tahunan = <code>(Unit_H1 × Konversi) × (2 × Avg_H2 + 1 × Med_H3)</code>.'],
+    ['6. Daftar Pelanggan',
+     'Dua sub-tampilan: (a) <b>Semua Konsumen</b> (dikelompokkan per <code>ID_Konsumen</code>, menampilkan belanja H1, H2, H3, Total, Profit, Trx, Tgl Terakhir, Tier, filter multi-kolom); (b) <b>Relasi H1 ∩ H2 ∩ H3</b> (KHUSUS <code>ID_Konsumen</code> yang bertransaksi di KETIGA lini sekaligus beserta budget per lini). Pilihan tampil: <b>10, 50, 100, 1000</b> baris/halaman + ekspor CSV.',
+     'Outer/Inner set grouping berbasis Primary Key <code>ID_Konsumen</code> + sorting/filtering di memori + PII masking.',
+     '<code>Semua_3_Lini = (Trx_H1 &gt; 0) ∧ (Trx_H2 &gt; 0) ∧ (Trx_H3 &gt; 0) ∧ ID_Konsumen_Valid</code>. <code>Total_Belanja = H1 + H2 + H3</code>. <code>Total_Profit = H1×m1 + H2×m2 + H3×m3</code>.'],
+    ['7. Metodologi & Kualitas',
+     'Ringkasan kelengkapan & missing values per file, daftar lengkap anomali teknis terdeteksi, riwayat tanggal transaksi terakhir, rumus inti, dan batasan analisis.',
+     'Data quality profiling (null rate, placeholder rate, outlier check, mismatch check) & dokumentasi audit.',
+     '<code>Missing% = Jumlah_Kosong_atau_Invalid / Total_Baris × 100%</code>. Tier CLV: Platinum = top 1%, Gold = 1–5%, Silver = 5–20%, Bronze = 20–100% berdasarkan peringkat profit.'],
+    ['8. Panduan & Rumus',
+     'Halaman dokumentasi interaktif yang Anda baca sekarang — menjelaskan fungsi setiap menu, konten yang ditampilkan, metode analisis, dan rumus perhitungan untuk memudahkan presentasi ke manajemen.',
+     'Referensi terstruktur langsung di dalam file HTML standalone (selalu ikut terbawa saat snapshot dibagikan).',
+     'Parameter margin, jumlah data, dan versi perhitungan otomatis mengikuti snapshot data yang sedang aktif.'],
+    ['9. Muat Data',
+     'Dropzone offline untuk file/folder (8 format: <code>.csv</code>, <code>.tsv</code>, <code>.xlsx</code>, <code>.xls</code>, <code>.ods</code> multi-sheet, <code>.parquet</code>, <code>.json</code>, <code>.jsonl</code>), mode Replace / Append & Dedup, progress bar live, Simpan Snapshot HTML, Reset ke Baseline, Riwayat Tanggal Transaksi Terakhir (+ unduh CSV), dan perintah Python CLI.',
+     'Client-side parsing (<code>hyparquet</code> + <code>fzstd</code> + pure-JS Snappy + SheetJS), dedup berdasarkan PK transaksi dengan prioritas tanggal terakhir, agregasi hemat memori <code>Float64Array</code>, dan proteksi CSP air-gapped.',
+     'Dedup: <code>SORT BY tgl_transaksi ASC → KEEP LAST per (IDSPK / FKIDPKB / NoNSC)</code>. Keamanan: <code>default-src \'none\'; connect-src \'none\'</code> (0 data keluar ke internet).']
+  ];
+  return `<h2>Panduan Lengkap Menu, Metode &amp; Perhitungan Dashboard</h2>
+  <div class="banner"><div><b>Ringkasan Eksekutif Arsitektur Data:</b> Seluruh menu menggunakan <b><code>ID_Konsumen</code> sebagai Primary Key utama</b> untuk menggabungkan riwayat transaksi <b>H1 (Unit)</b>, <b>H2 (Servis)</b>, dan <b>H3 (Suku Cadang)</b>. Seluruh pemrosesan dilakukan 100% lokal/offline di memori browser atau Python CLI tanpa pengiriman data ke internet.</div></div>
+  <div class="card" style="margin-bottom:16px">
+   <h3>Daftar Isi Menu &amp; Metodologi Perhitungan</h3>
+   <p class="sub">Gunakan tabel ini sebagai acuan saat mempresentasikan setiap tab kepada manajemen.</p>
+   ${tbl(['Menu / Tab','Apa yang Ditampilkan','Metode yang Digunakan','Cara Analisis & Rumus'],menus.map(r=>[`<b>${r[0]}</b>`,r[1],r[2],r[3]]),['','','',''])}
+  </div>
+  <div class="grid g2">
+   <div class="card"><h3>Alur Pengolahan Data (End-to-End)</h3><ol style="margin:6px 0 0;padding-left:18px;font-size:13px">
+    <li><b>Ingesti multi-format</b> (Python CLI atau browser offline) membaca H1, H2, dan H3 (termasuk multi-sheet Excel/ODS).</li>
+    <li><b>Deduplikasi tanggal terakhir</b> per primary key transaksi (<code>IDSPK</code>, <code>FKIDPKB</code>, <code>NoNSC</code>) dengan mengurutkan tanggal naik dan menyimpan baris terakhir.</li>
+    <li><b>Standardisasi &amp; pembersihan:</b> normalisasi <code>ID_Konsumen</code> (buang placeholder <code>-</code>/kosong), normalisasi typo leasing (FIF), parsing tanggal UTC, dan pemisahan transaksi invalid (H1/H3 ≤ 0).</li>
+    <li><b>Grouping per <code>ID_Konsumen</code>:</b> seluruh KPI, tier, RFM, kurva Lorenz, pengeluaran H1/H2/H3, dan relasi ketat <code>H1∩H2∩H3</code> dihitung dari tabel konsumen teragregasi.</li>
+    <li><b>Masking PII &amp; pencatatan tanggal terakhir:</b> nama/HP disamarkan di tampilan &amp; ekspor CSV; tanggal terakhir dicatat di <code>.last_dates_log.json</code>, <code>localStorage</code>, dan snapshot HTML.</li>
+   </ol></div>
+   <div class="card"><h3>Saran Alur Presentasi Manajemen (±10 Menit)</h3><ul class="t">
+    <li><b>Menit 1–2 · Ringkasan Eksekutif:</b> tunjukkan total profit, tanggal update terakhir, komposisi H1/H2/H3, dan konsentrasi Pareto.</li>
+    <li><b>Menit 3–4 · Relasi Data &amp; Audit:</b> buktikan kualitas <code>ID_Konsumen</code>, irisan nyata vs jebakan nama, dan roadmap tata kelola.</li>
+    <li><b>Menit 5–6 · CLV &amp; Loyalitas:</b> geser slider retensi after-sales di depan Direksi untuk melihat dampak NPV 36 bulan.</li>
+    <li><b>Menit 7–8 · H1 &amp; H2/H3:</b> tampilkan matriks <b>Dealer × Tahun (kolom)</b> serta top spender per <code>ID_Konsumen</code> di tiap lini.</li>
+    <li><b>Menit 9–10 · Daftar Pelanggan &amp; Muat Data:</b> buka sub-tab <b>Relasi H1∩H2∩H3</b> dan tunjukkan pembaruan offline yang aman.</li>
+   </ul></div>
+  </div>`;
 }
 
 /* ---------- 8. MUAT DATA (SUSTAINABLE DROPZONE) ---------- */
@@ -2406,6 +2939,29 @@ function topK(arr,k,valFn){
   if(out.length<k)out.sort((a,b)=>b.v-a.v);
   return out.map(x=>x.it);
 }
+const BAD_IDK_JS=new Set(['','-','--','0','NA','N/A','NULL','NONE','NAN']);
+function cleanIdKonsumenJS(v){
+  if(v==null)return null;
+  const s=String(v).trim().toUpperCase();
+  return(!s||BAD_IDK_JS.has(s))?null:s;
+}
+function capTopRows(arr,limit,valFn){
+  if(arr.length<=limit){arr.sort((a,b)=>valFn(b)-valFn(a));return arr}
+  const vals=new Float64Array(arr.length);
+  for(let i=0;i<arr.length;i++)vals[i]=valFn(arr[i]);
+  vals.sort();
+  const cut=vals[vals.length-limit];
+  const out=[];
+  for(let i=0;i<arr.length;i++){
+    const v=valFn(arr[i]);
+    if(v<cut)continue;
+    if(out.length>=limit&&v<=cut)continue;
+    out.push(arr[i]);
+  }
+  out.sort((a,b)=>valFn(b)-valFn(a));
+  if(out.length>limit)out.length=limit;
+  return out;
+}
 async function recomputeFromRaw(h1Raw,h2Raw,h3Raw,onStep){
   const M=BASE_D.meta.margins;
   const h1=[],h2=[],h3=[];
@@ -2413,8 +2969,10 @@ async function recomputeFromRaw(h1Raw,h2Raw,h3Raw,onStep){
   for(let i=0;i<h1Raw.length;i++){
     const r=h1Raw[i],tgl=parseDateJS(getField(r,['tgl_jual_customer','tx_datetime']));
     if(!tgl)continue;
+    const id=String(getField(r,['IDSPK','tx_id'])||'-');
+    const idk=cleanIdKonsumenJS(getField(r,['ID_Konsumen','id_konsumen','customer_id']));
     h1.push({
-      id:String(getField(r,['IDSPK','tx_id'])||'-'),
+      id,idk_c:idk,ckey:idk||('UNLINKED:H1:'+id),
       ktp_c:cleanDigitsJS(getField(r,['no_ktp','NoKTP','NoKtp','customer_nik']),16),
       hp_c:cleanDigitsJS(getField(r,['NoHp','NoHP','no_hp','customer_phone']),9),
       mesin_c:cleanIdJS(getField(r,['no_mesin','NoMesin','engine_no']),5),
@@ -2432,8 +2990,10 @@ async function recomputeFromRaw(h1Raw,h2Raw,h3Raw,onStep){
   for(let i=0;i<h2Raw.length;i++){
     const r=h2Raw[i],tgl=parseDateJS(getField(r,['WaktuNJB','tx_datetime']));
     if(!tgl)continue;
+    const id=String(getField(r,['FKIDPKB','tx_id'])||'-');
+    const idk=cleanIdKonsumenJS(getField(r,['ID_Konsumen','id_konsumen','customer_id']));
     h2.push({
-      id:String(getField(r,['FKIDPKB','tx_id'])||'-'),
+      id,idk_c:idk,ckey:idk||('UNLINKED:H2:'+id),
       ktp_c:cleanDigitsJS(getField(r,['NoKTP','no_ktp','NoKtp','customer_nik']),16),
       hp_c:cleanDigitsJS(getField(r,['NoHP','NoHp','no_hp','customer_phone']),9),
       mesin_c:cleanIdJS(getField(r,['NoMesin','no_mesin','engine_no']),5),
@@ -2450,8 +3010,10 @@ async function recomputeFromRaw(h1Raw,h2Raw,h3Raw,onStep){
   for(let i=0;i<h3Raw.length;i++){
     const r=h3Raw[i],tgl=parseDateJS(getField(r,['TglNSC','tx_datetime']));
     if(!tgl)continue;
+    const id=String(getField(r,['NoNSC','tx_id'])||'-');
+    const idk=cleanIdKonsumenJS(getField(r,['ID_Konsumen','id_konsumen','customer_id']));
     h3.push({
-      id:String(getField(r,['NoNSC','tx_id'])||'-'),
+      id,idk_c:idk,ckey:idk||('UNLINKED:H3:'+id),
       ktp_c:cleanDigitsJS(getField(r,['NoKtp','NoKTP','no_ktp','customer_nik']),16),
       hp_c:cleanDigitsJS(getField(r,['no_hp','NoHP','NoHp','customer_phone']),9),
       mesin_c:cleanIdJS(getField(r,['NoMesin','no_mesin','engine_no']),5),
@@ -2524,7 +3086,20 @@ async function recomputeFromRaw(h1Raw,h2Raw,h3Raw,onStep){
     s2.forEach(x=>{if(s3.has(x))h23++});
     return{h1_u:s1.size,h2_u:s2.size,h3_u:s3.size,h1_h2:h12,h1_h3:h13,h2_h3:h23,all3:a3};
   }
-  const linkage={KTP:ovStat('ktp_c'),NoHP:ovStat('hp_c'),NoMesin:ovStat('mesin_c'),NamaCustomer:ovStat('nama_c')};
+  const linkage={ID_Konsumen:ovStat('idk_c'),KTP:ovStat('ktp_c'),NoHP:ovStat('hp_c'),NoMesin:ovStat('mesin_c'),NamaCustomer:ovStat('nama_c')};
+  const idkQual=arr=>{
+    let np=0,sh=0;const u=new Set();
+    for(let i=0;i<arr.length;i++){const v=arr[i].idk_c;if(!v)np++;else{u.add(v);if(v.length<10)sh++}}
+    return{null_or_placeholder:np,short_lt10:sh,unique_valid:u.size,set:u};
+  };
+  const iq1=idkQual(h1),iq2=idkQual(h2),iq3=idkQual(h3);
+  let h2h3ShortOv=0;iq2.set.forEach(v=>{if(iq3.set.has(v)&&v.length<10)h2h3ShortOv++});
+  const id_quality={
+    H1:{null_or_placeholder:iq1.null_or_placeholder,short_lt10:iq1.short_lt10,unique_valid:iq1.unique_valid},
+    H2:{null_or_placeholder:iq2.null_or_placeholder,short_lt10:iq2.short_lt10,unique_valid:iq2.unique_valid},
+    H3:{null_or_placeholder:iq3.null_or_placeholder,short_lt10:iq3.short_lt10,unique_valid:iq3.unique_valid},
+    h2_h3_short_overlap:h2h3ShortOv
+  };
   if(onStep)await onStep(68,'Mengaudit tabrakan nama & irisan identitas…');
 
   // Naive name collision audit (zero-spread, single-pass)
@@ -2555,91 +3130,107 @@ async function recomputeFromRaw(h1Raw,h2Raw,h3Raw,onStep){
     return{name:maskNameJS(tn.nm),h1_n:e.h1,h2_n:e.h2,h3_n:e.h3,total_rows:e.h1+e.h2+e.h3,distinct_ktp:e.kp.size,distinct_hp:e.hp.size};
   });
 
-  if(onStep)await onStep(76,'Menghitung CLV, kurva Lorenz & tier pelanggan…');
-  // Agregasi seluruh entitas tanpa membuat 4 jt objek JS (aman untuk jutaan baris!)
-  const nCust=h1v.length+h2v.length+h3v.length;
-  const profitsF64=new Float64Array(nCust);
+  if(onStep)await onStep(76,'Mengelompokkan seluruh transaksi per ID_Konsumen…');
+  // Grouping seluruh transaksi berdasarkan Primary Key ID_Konsumen (baris tanpa ID dipisah per tx)
+  const custMap=new Map(),h1IdMap=new Map(),h2IdMap=new Map(),h3IdMap=new Map();
   const revSrc={H1:0,H2:0,H3:0},profSrc={H1:0,H2:0,H3:0};
-  let totalRev=0,totalProfRaw=0,pi=0;
+  let totalRev=0,totalProfRaw=0;
+  const aggTx=(arr,src,mg,srcMap)=>{
+    for(let i=0;i<arr.length;i++){
+      const x=arr[i],p=x.rev*mg,ts=+x.tgl;
+      totalRev+=x.rev;totalProfRaw+=p;
+      revSrc[src]+=x.rev;profSrc[src]+=p;
+      let c=custMap.get(x.ckey);
+      if(!c){
+        c={cid:x.ckey,idkValid:!!x.idk_c,nama:x.nama_raw||'-',hp:x.hp_c,ktp:x.ktp_c,dealer:src==='H1'?x.dealer:'-',ts,h1t:0,h2t:0,h3t:0,h1r:0,h2r:0,h3r:0,rev:0,profit:0};
+        custMap.set(x.ckey,c);
+      }else{
+        if(ts>=c.ts){c.ts=ts;if(x.nama_raw)c.nama=x.nama_raw;if(x.hp_c)c.hp=x.hp_c;if(x.ktp_c)c.ktp=x.ktp_c;if(src==='H1'&&x.dealer)c.dealer=x.dealer}
+        else if(src==='H1'&&c.dealer==='-'&&x.dealer)c.dealer=x.dealer;
+        if(x.idk_c)c.idkValid=true;
+      }
+      if(src==='H1'){c.h1t++;c.h1r+=x.rev}else if(src==='H2'){c.h2t++;c.h2r+=x.rev}else{c.h3t++;c.h3r+=x.rev}
+      c.rev+=x.rev;c.profit+=p;
+      if(x.idk_c){
+        let s=srcMap.get(x.idk_c);
+        if(!s){
+          s={id:x.idk_c,nama:x.nama_raw||'-',hp:x.hp_c,dealer:src==='H1'?x.dealer:'',n:0,paid:0,ts,rev:0,profit:0};
+          srcMap.set(x.idk_c,s);
+        }else if(ts>=s.ts){
+          s.ts=ts;if(x.nama_raw)s.nama=x.nama_raw;if(x.hp_c)s.hp=x.hp_c;if(src==='H1'&&x.dealer)s.dealer=x.dealer;
+        }
+        s.n++;if(src==='H2'&&x.rev>0)s.paid++;s.rev+=x.rev;s.profit+=p;
+      }
+    }
+  };
+  aggTx(h1v,'H1',M.H1,h1IdMap);
+  aggTx(h2v,'H2',M.H2,h2IdMap);
+  aggTx(h3v,'H3',M.H3,h3IdMap);
+
+  const nCust=custMap.size;
+  const profitsF64=new Float64Array(nCust);
   const bDefs=[['0–10rb',-1,1e4],['10–25rb',1e4,2.5e4],['25–50rb',2.5e4,5e4],['50–100rb',5e4,1e5],['100–250rb',1e5,2.5e5],['250rb–1jt',2.5e5,1e6],['1–1,5jt',1e6,1.5e6],['1,5–2jt',1.5e6,2e6],['2–2,5jt',2e6,2.5e6],['>2,5jt',2.5e6,1e18]];
   const clv_hist=bDefs.map(([b])=>({b,n:0,s:0,src_h1:0,src_h2:0,src_h3:0}));
   const rfmAcc=new Map();
-  const scanSrc=(arr,src,mg)=>{
-    for(let i=0;i<arr.length;i++){
-      const x=arr[i],p=x.rev*mg;
-      profitsF64[pi++]=p;
-      totalRev+=x.rev;totalProfRaw+=p;
-      revSrc[src]+=x.rev;profSrc[src]+=p;
-      const rec=(asOf-x.tgl)/864e5;
-      const rk=src==='H1'?(rec<=180?'Pelanggan Baru (≤6 bln)':rec<=365?'Aktif Awal (6–12 bln)':rec<=730?'Perlu Reaktivasi (1–2 thn)':'Tidur / Lama (>2 thn)'):`Arsip Jendela Pendek (${src})`;
-      let ra=rfmAcc.get(rk);if(!ra){ra={n:0,cs:0};rfmAcc.set(rk,ra)}ra.n++;ra.cs+=p;
-      for(let bi=0;bi<bDefs.length;bi++){const [,lo,hi]=bDefs[bi];if(p>lo&&p<=hi){const cb=clv_hist[bi];cb.n++;cb.s+=p;if(src==='H1')cb.src_h1++;else if(src==='H2')cb.src_h2++;else cb.src_h3++;break}}
-    }
-  };
-  scanSrc(h1v,'H1',M.H1);scanSrc(h2v,'H2',M.H2);scanSrc(h3v,'H3',M.H3);
+  let pi=0,repCnt=0,mulCnt=0,all3Cnt=0;
+  const all3Raw=[],custArr=[];
+  custMap.forEach(c=>{
+    const p=c.profit;profitsF64[pi++]=p;
+    const ttx=c.h1t+c.h2t+c.h3t;
+    const nsvc=(c.h1t>0?1:0)+(c.h2t>0?1:0)+(c.h3t>0?1:0);
+    const isAll3=c.idkValid&&nsvc===3;
+    const srcLbl=[c.h1t>0?'H1':'',c.h2t>0?'H2':'',c.h3t>0?'H3':''].filter(Boolean).join('+');
+    if(ttx>1)repCnt++;
+    if(nsvc>=2)mulCnt++;
+    if(isAll3){all3Cnt++;all3Raw.push(c)}
+    const rec=(maxAllMs-c.ts)/864e5;
+    const rk=isAll3?'Loyal Multi-Lini (H1+H2+H3)':(c.h1t>0?(rec<=180?'Pelanggan Baru (≤6 bln)':rec<=365?'Aktif Awal (6–12 bln)':rec<=730?'Perlu Reaktivasi (1–2 thn)':'Tidur / Lama (>2 thn)'):`Arsip Jendela Pendek (${srcLbl})`);
+    c._rfm=rk;c._src=srcLbl;c._ttx=ttx;c._all3=isAll3;
+    let ra=rfmAcc.get(rk);if(!ra){ra={n:0,cs:0};rfmAcc.set(rk,ra)}ra.n++;ra.cs+=p;
+    for(let bi=0;bi<bDefs.length;bi++){const [,lo,hi]=bDefs[bi];if(p>lo&&p<=hi){const cb=clv_hist[bi];cb.n++;cb.s+=p;if(c.h1t>0)cb.src_h1++;else if(c.h2t>0)cb.src_h2++;else cb.src_h3++;break}}
+    custArr.push(c);
+  });
   const totalProf=totalProfRaw||1;
-
-  // Sort Float64Array ascending secara native C++ (hanya ~32 MB untuk 4 jt baris!)
   profitsF64.sort();
   const medClv=quantileSortedF64(profitsF64,0.5);
   const pctIdx=p=>Math.min(Math.max(1,Math.round(nCust*p)),nCust);
-  // Ambang profit per tier (Platinum 1%, Gold 5%, Silver 20%)
   const cutPlat=nCust?profitsF64[nCust-pctIdx(0.01)]:Infinity;
   const cutGold=nCust?profitsF64[nCust-pctIdx(0.05)]:Infinity;
   const cutSilv=nCust?profitsF64[nCust-pctIdx(0.20)]:Infinity;
 
-  // Lorenz & top-share dengan Float64Array tanpa membuat array 4 jt tambahan
   const lorenzPts=[0,1,2,3,5,10,15,20,30,40,50,60,70,80,90,100];
   const lorenzTargets=lorenzPts.map(p=>p===0?0:pctIdx(p/100));
   const topSumAt=k=>{let s=0,lim=Math.max(0,nCust-k);for(let i=nCust-1;i>=lim;i--)s+=profitsF64[i];return s/totalProf};
   const lorenz=lorenzPts.map((p,idx)=>[p,p===0?0:topSumAt(lorenzTargets[idx])]);
   const ts=p=>nCust?topSumAt(pctIdx(p)):0;
 
-  // Hitung komposisi tier berdasarkan ambang peringkat
   const tierAcc={Platinum:{n:0,cs:0,h1:0,h2:0,h3:0},Gold:{n:0,cs:0,h1:0,h2:0,h3:0},Silver:{n:0,cs:0,h1:0,h2:0,h3:0},Bronze:{n:0,cs:0,h1:0,h2:0,h3:0}};
-  const scanTier=(arr,src,mg)=>{
-    for(let i=0;i<arr.length;i++){
-      const p=arr[i].rev*mg;
-      const tk=p>=cutPlat?'Platinum':p>=cutGold?'Gold':p>=cutSilv?'Silver':'Bronze';
-      const ta=tierAcc[tk];ta.n++;ta.cs+=p;if(src==='H1')ta.h1++;else if(src==='H2')ta.h2++;else ta.h3++;
-    }
-  };
-  scanTier(h1v,'H1',M.H1);scanTier(h2v,'H2',M.H2);scanTier(h3v,'H3',M.H3);
+  for(let i=0;i<custArr.length;i++){
+    const c=custArr[i],p=c.profit;
+    const tk=p>=cutPlat?'Platinum':p>=cutGold?'Gold':p>=cutSilv?'Silver':'Bronze';
+    c._tier=tk;
+    const ta=tierAcc[tk];ta.n++;ta.cs+=p;if(c.h1t>0)ta.h1++;if(c.h2t>0)ta.h2++;if(c.h3t>0)ta.h3++;
+  }
   const tiers=['Platinum','Gold','Silver','Bronze'].map(tk=>{
     const ta=tierAcc[tk];
     return{k:tk,n:ta.n,share:nCust?ta.n/nCust:0,clv_sum:ta.cs,clv_share:ta.cs/totalProf,avg_clv:ta.n?ta.cs/ta.n:0,h1_share:ta.n?ta.h1/ta.n:0,h2_share:ta.n?ta.h2/ta.n:0,h3_share:ta.n?ta.h3/ta.n:0};
   });
-  const segAct={'Pelanggan Baru (≤6 bln)':'Prioritas onboarding servis KPB & aktivasi CRM.','Aktif Awal (6–12 bln)':'Jadwalkan reminder servis berkala & bundling oli/part.','Perlu Reaktivasi (1–2 thn)':'Promo cek-up gratis + diskon jasa/part.','Tidur / Lama (>2 thn)':'Kampanye perawatan besar & trade-in unit baru.','Arsip Jendela Pendek (H2)':'Sinkronisasi riwayat servis terbaru di DMS.','Arsip Jendela Pendek (H3)':'Pisahkan akun B2B/bengkel dari retail.'};
+  const segAct={'Loyal Multi-Lini (H1+H2+H3)':'Pertahankan sebagai VIP: layanan prioritas servis, paket bundling part & program trade-in.','Pelanggan Baru (≤6 bln)':'Prioritas onboarding servis KPB & aktivasi CRM.','Aktif Awal (6–12 bln)':'Jadwalkan reminder servis berkala & bundling oli/part.','Perlu Reaktivasi (1–2 thn)':'Promo cek-up gratis + diskon jasa/part.','Tidur / Lama (>2 thn)':'Kampanye perawatan besar & trade-in unit baru.','Arsip Jendela Pendek (H2)':'Sinkronisasi riwayat servis terbaru di DMS.','Arsip Jendela Pendek (H3)':'Pisahkan akun B2B/bengkel dari retail.','Arsip Jendela Pendek (H2+H3)':'Target penawaran trade-in / unit baru H1.'};
   const rfm=Object.keys(segAct).map(k=>{
     const ra=rfmAcc.get(k);if(!ra||!ra.n)return null;
     return{k,n:ra.n,share:ra.n/nCust,clv_sum:ra.cs,clv_share:ra.cs/totalProf,avg_clv:ra.cs/ra.n,action:segAct[k]};
   }).filter(Boolean);
 
-  // Pilih seluruh baris (jika <=100rb) atau top 100rb berdasarkan profit agar aman di memori browser & snapshot
   const tableCapped=nCust>MAX_BROWSER_TABLE_ROWS;
-  const minTableProfit=tableCapped?profitsF64[nCust-MAX_BROWSER_TABLE_ROWS]:-Infinity;
-  const tablePick=[];
-  const collectTbl=(arr,src,mg)=>{
-    for(let i=0;i<arr.length;i++){
-      const x=arr[i],p=x.rev*mg;
-      if(tableCapped&&p<minTableProfit)continue;
-      if(tableCapped&&tablePick.length>=MAX_BROWSER_TABLE_ROWS&&p<=minTableProfit)continue;
-      tablePick.push({src,x,p});
-    }
-  };
-  collectTbl(h1v,'H1',M.H1);collectTbl(h2v,'H2',M.H2);collectTbl(h3v,'H3',M.H3);
-  tablePick.sort((a,b)=>b.p-a.p);
-  if(tablePick.length>MAX_BROWSER_TABLE_ROWS)tablePick.length=MAX_BROWSER_TABLE_ROWS;
-  const table=tablePick.map((it,i)=>{
-    const x=it.x,src=it.src,p=it.p;
-    const d=x._nik||parseNikJS(x.ktp_c,refYr);
-    const rp2=(i+1)/Math.max(1,nCust);
-    const tier=rp2<=0.01?'Platinum':rp2<=0.05?'Gold':rp2<=0.20?'Silver':'Bronze';
-    const rec=(asOf-x.tgl)/864e5;
-    const rfmLbl=src==='H1'?(rec<=180?'Pelanggan Baru (≤6 bln)':rec<=365?'Aktif Awal (6–12 bln)':rec<=730?'Perlu Reaktivasi (1–2 thn)':'Tidur / Lama (>2 thn)'):`Arsip Jendela Pendek (${src})`;
-    const metaSeg=src==='H1'?x.bentuk:src==='H2'?(x.rev===0?'Klaim/Gratis':'Berbayar'):(x.rev>=1e6?'Tiket Besar':'Retail');
-    return['C'+String(i+1).padStart(5,'0'),src,x.id,maskNameJS(x.nama_raw||'-'),maskPhoneJS(x.hp_c),d.prov,d.gender,d.age,ymd(x.tgl),src==='H1'?x.dealer:'-',metaSeg,rfmLbl,tier,x.rev,p,(x.ktp_c||x.hp_c||x.mesin_c)?'Ya':'Tidak'];
+  const tablePick=capTopRows(custArr,MAX_BROWSER_TABLE_ROWS,c=>c.profit);
+  const table=tablePick.map(c=>{
+    const d=parseNikJS(c.ktp,refYr);
+    return[c.cid,c._src,maskNameJS(c.nama),maskPhoneJS(c.hp),d.prov,d.gender,d.age,ymd(new Date(c.ts)),c.dealer,c._ttx,c._rfm,c._tier,c.h1r,c.h2r,c.h3r,c.rev,c.profit,c._all3?'Ya':'Tidak'];
   });
+  const h1_by_id=capTopRows([...h1IdMap.values()],MAX_BROWSER_TABLE_ROWS,s=>s.rev).map(s=>[s.id,maskNameJS(s.nama),maskPhoneJS(s.hp),s.dealer,s.n,ymd(new Date(s.ts)),s.rev,s.profit]);
+  const h2_by_id=capTopRows([...h2IdMap.values()],MAX_BROWSER_TABLE_ROWS,s=>s.rev).map(s=>[s.id,maskNameJS(s.nama),maskPhoneJS(s.hp),s.n,s.paid,s.n-s.paid,ymd(new Date(s.ts)),s.rev,s.profit]);
+  const h3_by_id=capTopRows([...h3IdMap.values()],MAX_BROWSER_TABLE_ROWS,s=>s.rev).map(s=>[s.id,maskNameJS(s.nama),maskPhoneJS(s.hp),s.n,ymd(new Date(s.ts)),s.rev,s.profit]);
+  const all3_by_id=capTopRows(all3Raw,MAX_BROWSER_TABLE_ROWS,c=>c.rev).map(c=>[c.cid,maskNameJS(c.nama),maskPhoneJS(c.hp),c.dealer,c.h1t,c.h1r,c.h2t,c.h2r,c.h3t,c.h3r,c._ttx,c.rev,c.profit,ymd(new Date(c.ts)),c._tier]);
 
   if(onStep)await onStep(86,'Menyusun ringkasan H1, H2, dan H3…');
   function sumH1(sub){
@@ -2701,6 +3292,24 @@ async function recomputeFromRaw(h1Raw,h2Raw,h3Raw,onStep){
     for(let i=0;i<sd.length;i++){const x=sd[i];rev+=x.rev;if(x.bentuk==='Credit')cred++;const yr=x.tgl.getUTCFullYear();if(yr===2023)u23++;else if(yr===2024)u24++}
     return{d:dl,units:sd.length,rev,avg:rev/sd.length,credit:cred/sd.length,u23,u24,yoy24:u23?(u24-u23)/u23:null};
   });
+  const yrSet=new Set();for(let i=0;i<h1v.length;i++)yrSet.add(h1v[i].tgl.getUTCFullYear());
+  const h1Years=[...yrSet].sort((a,b)=>a-b);
+  const yLast=h1Years.length?h1Years[h1Years.length-1]:null;
+  const yPrev=h1Years.length>=2?h1Years[h1Years.length-2]:null;
+  const totUnitsYr={},totRevYr={};let totAllU=0,totAllR=0;
+  for(const y of h1Years){totUnitsYr[String(y)]=0;totRevYr[String(y)]=0}
+  const pivotRows=dealers.map(dl=>{
+    const sd=dealerMap.get(dl),uM={},rM={};let du=0,dr=0;
+    for(const y of h1Years){uM[String(y)]=0;rM[String(y)]=0}
+    for(let i=0;i<sd.length;i++){const x=sd[i],yk=String(x.tgl.getUTCFullYear());uM[yk]++;rM[yk]+=x.rev;du++;dr+=x.rev;totUnitsYr[yk]++;totRevYr[yk]+=x.rev}
+    totAllU+=du;totAllR+=dr;
+    const ul=yLast!=null?uM[String(yLast)]:0,up=yPrev!=null?uM[String(yPrev)]:0;
+    const rl=yLast!=null?rM[String(yLast)]:0,rpv=yPrev!=null?rM[String(yPrev)]:0;
+    return{d:dl,units:uM,rev:rM,total_units:du,total_rev:dr,yoy_units:up?(ul-up)/up:null,yoy_rev:rpv?(rl-rpv)/rpv:null};
+  });
+  const tUl=yLast!=null?totUnitsYr[String(yLast)]:0,tUp=yPrev!=null?totUnitsYr[String(yPrev)]:0;
+  const tRl=yLast!=null?totRevYr[String(yLast)]:0,tRpv=yPrev!=null?totRevYr[String(yPrev)]:0;
+  const dealer_pivot={years:h1Years,yoy_label:(yLast!=null&&yPrev!=null)?`YoY ${yLast} vs ${yPrev}`:'YoY',rows:pivotRows,total:{units:totUnitsYr,rev:totRevYr,total_units:totAllU,total_rev:totAllR,yoy_units:tUp?(tUl-tUp)/tUp:null,yoy_rev:tRpv?(tRl-tRpv)/tRpv:null}};
 
   // H2 summary (Float64Array + single pass + O(N) topK)
   let h2PaidCnt=0,h2RevSum=0,h2MarCnt=0;
@@ -2780,20 +3389,20 @@ async function recomputeFromRaw(h1Raw,h2Raw,h3Raw,onStep){
       title:BASE_D.meta.title,generated:new Date().toLocaleString('id-ID'),as_of:asOfStr,last_dates:lastDates,last_timestamps:lastTimestamps,date_log:mergeDateLogs(D.meta.date_log,loadLocalDateLog()),table_total:table.length,table_capped:tableCapped,horizon:BASE_D.meta.horizon,discount:BASE_D.meta.discount,margins:M,coverage,mask:true,
       benchmarks:{h1_avg_price:h1Out.ALL.avg_price||BASE_D.meta.benchmarks.h1_avg_price,h2_paid_avg:h2Sum.avg_paid||BASE_D.meta.benchmarks.h2_paid_avg,h3_avg_ticket:h3Sum.avg||BASE_D.meta.benchmarks.h3_avg_ticket,h3_med_ticket:h3Sum.med||BASE_D.meta.benchmarks.h3_med_ticket,h1_units:h1v.length,h2_paid_rows:h2PaidCnt,h3_rows:h3v.length}
     },
-    kpi:{n_cust:nCust,n_rows_raw:h1.length+h2.length+h3.length,revenue:totalRev,rev_h1:revSrc.H1,rev_h2:revSrc.H2,rev_h3:revSrc.H3,profit:totalProfRaw,profit_h1:profSrc.H1,profit_h2:profSrc.H2,profit_h3:profSrc.H3,avg_clv:nCust?totalProfRaw/nCust:0,med_clv:medClv,top1:ts(0.01),top5:ts(0.05),top10:ts(0.1),top20:ts(0.2),yoy24_h1:yoy24,drop_peak_h1:dropPeak,h1_n:h1v.length,h2_n:h2v.length,h3_n:h3v.length},
-    lorenz,clv_hist,tiers,rfm,cohort,linkage,
+    kpi:{n_cust:nCust,n_rows_raw:h1.length+h2.length+h3.length,revenue:totalRev,rev_h1:revSrc.H1,rev_h2:revSrc.H2,rev_h3:revSrc.H3,profit:totalProfRaw,profit_h1:profSrc.H1,profit_h2:profSrc.H2,profit_h3:profSrc.H3,avg_clv:nCust?totalProfRaw/nCust:0,med_clv:medClv,top1:ts(0.01),top5:ts(0.05),top10:ts(0.1),top20:ts(0.2),repeat_rate:nCust?repCnt/nCust:0,multi_rate:nCust?mulCnt/nCust:0,all3_n:all3Cnt,yoy24_h1:yoy24,drop_peak_h1:dropPeak,h1_n:h1v.length,h2_n:h2v.length,h3_n:h3v.length},
+    lorenz,clv_hist,tiers,rfm,cohort,linkage,id_quality,
     name_audit:{pool_tokens:toks.size,first_tokens:ft.size,last_tokens:lt.size,common_all3:nAll3,examples,naive:{entities:nameMap.size,repeat_rate:nameMap.size?nRep/nameMap.size:0,multi_rate:nameMap.size?nMul/nameMap.size:0,all3_n:nAll3}},
-    schema_map:BASE_D.schema_map,dealers,dealer_tbl,h1:h1Out,h2:h2Sum,h3:h3Sum,
+    schema_map:BASE_D.schema_map,dealers,dealer_tbl,dealer_pivot,h1:h1Out,h2:h2Sum,h3:h3Sum,h1_by_id,h2_by_id,h3_by_id,all3_by_id,
     anomalies:[
-      {src:'H1–H3',lv:linkage.KTP.all3+linkage.NoHP.all3+linkage.NoMesin.all3>0?'good':'bad',title:`Irisan key kuat lintas 3 file: KTP ${linkage.KTP.all3}, NoHP ${linkage.NoHP.all3}, NoMesin ${linkage.NoMesin.all3}`,detail:'Dihitung langsung di browser dari file yang diunggah.'},
+      {src:'H1–H3',lv:all3Cnt>0?'good':'bad',title:`Irisan ID_Konsumen lintas H1∩H2∩H3: ${nf(all3Cnt)} konsumen`,detail:`H1∩H2 = ${nf(linkage.ID_Konsumen.h1_h2)}, H1∩H3 = ${nf(linkage.ID_Konsumen.h1_h3)}, H2∩H3 = ${nf(linkage.ID_Konsumen.h2_h3)} (${nf(h2h3ShortOv)} fragment ID <10 karakter).`},
       {src:'H1–H3',lv:'warn',title:`Tabrakan NamaCustomer: ${nf(nAll3)} nama muncul di 3 file`,detail:`Pool nama terdeteksi ${nf(toks.size)} kata unik. Join nama naif berisiko memalsukan ${pct(nameMap.size?nMul/nameMap.size:0,1)} multi-layanan.`},
       {src:'H1',lv:coverage.H1.nonpositive?'bad':'good',title:`${nf(coverage.H1.nonpositive)} transaksi H1 bernilai ≤ 0`,detail:'Dikeluarkan otomatis dari perhitungan omzet & CLV baseline.'},
       {src:'H2',lv:coverage.H2.labor_zero?'bad':'good',title:coverage.H2.labor_zero?'amountjasa = 0 di semua baris H2':'amountjasa terisi pada H2',detail:`${nf(coverage.H2.no_ktp)} baris H2 tanpa KTP valid.`},
       {src:'H3',lv:coverage.H3.no_ktp/Math.max(1,coverage.H3.rows)>0.5?'warn':'good',title:`Kelengkapan KTP H3: ${pct(1-coverage.H3.no_ktp/Math.max(1,coverage.H3.rows),1)}`,detail:`Outlier terbesar H3: ${rp(h3Sum.max)} vs median ${rp(h3Sum.med)}.`}
     ],
     insights:[
-      {lv:linkage.KTP.h1_h2+linkage.NoMesin.h1_h2+linkage.NoHP.h1_h2>0?'good':'bad',t:'Keterhubungan pelanggan lintas H1–H2–H3',x:`Irisan KTP H1∩H2 = ${nf(linkage.KTP.h1_h2)}, H1∩H3 = ${nf(linkage.KTP.h1_h3)}, 3 layanan = ${nf(linkage.KTP.all3)}. Pastikan konsistensi NIK/NoHP/NoMesin di semua kanal.`},
-      {lv:'info',t:`Profit baseline dihitung ulang: ${rp(totalProfRaw)}`,x:`Dari ${nf(nCust)} entitas valid (H1: ${nf(h1v.length)}, H2: ${nf(h2v.length)}, H3: ${nf(h3v.length)}). Data diperbarui dari browser (${new Date().toLocaleString('id-ID')}).`},
+      {lv:all3Cnt>0?'good':'bad',t:`Relasi Primary Key ID_Konsumen: ${nf(all3Cnt)} konsumen di semua 3 lini (H1∩H2∩H3)`,x:`H1∩H2 = ${nf(linkage.ID_Konsumen.h1_h2)}, H1∩H3 = ${nf(linkage.ID_Konsumen.h1_h3)}, H2∩H3 = ${nf(linkage.ID_Konsumen.h2_h3)}. Repeat rate aktual ${pct(nCust?repCnt/nCust:0,1)}, multi-layanan ${pct(nCust?mulCnt/nCust:0,1)}.`},
+      {lv:'info',t:`Profit baseline dihitung ulang: ${rp(totalProfRaw)}`,x:`Dari ${nf(nCust)} konsumen unik (H1: ${nf(h1v.length)}, H2: ${nf(h2v.length)}, H3: ${nf(h3v.length)} trx). Data diperbarui dari browser (${new Date().toLocaleString('id-ID')}).`},
       {lv:yoy24<0?'bad':'good',t:`Tren unit H1 2024 YoY: ${pct(yoy24,1)}`,x:`Perbandingan 2024 (${nf(u24)} unit) terhadap 2023 (${nf(u23)} unit).`}
     ],
     table_cols:BASE_D.table_cols,
@@ -2850,7 +3459,7 @@ async function applyQueue(){
     saveLocalDateLog(mergedLog);
     D=nextD;
     h1key='ALL';
-    CS.page=0;CS._cacheKey='';
+    Object.keys(TBL_STATE).forEach(k=>{TBL_STATE[k].page=0;TBL_STATE[k]._ck=''});
     IS_CUSTOM_DATA=true;
     Object.keys(built).forEach(k=>{if(k!=='load')built[k]=false});
     updateChromeMeta();
@@ -2877,7 +3486,7 @@ function resetBaseline(){
   D=JSON.parse(JSON.stringify(BASE_D));
   D.meta.date_log=mergeDateLogs(D.meta.date_log,loadLocalDateLog());
   h1key='ALL';
-  CS.page=0;CS._cacheKey='';
+  Object.keys(TBL_STATE).forEach(k=>{TBL_STATE[k].page=0;TBL_STATE[k]._ck=''});
   IS_CUSTOM_DATA=false;
   LOADER.queue=[];LOADER.rawBySrc={H1:[],H2:[],H3:[]};
   LOADER.logs=[{lv:'inf',msg:'Dashboard dikembalikan ke snapshot baseline awal.'}];
